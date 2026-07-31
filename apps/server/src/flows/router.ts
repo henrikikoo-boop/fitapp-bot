@@ -1,0 +1,1364 @@
+import { features } from '../config.js';
+import { AI_DISCLAIMER, AI_DISCLAIMER_SHORT, evaluateAiEligibility } from '../domain/guardrails.js';
+import { formatDietPlan, formatProgress, formatWorkoutPlan } from '../domain/format.js';
+import { DomainError, ForbiddenError, toUserMessage } from '../lib/errors.js';
+import { logger } from '../lib/logger.js';
+import type { InboundMessage, OutboundMessage } from '../messaging/types.js';
+import { clearState, getState, logMessage, setState } from '../repos/conversation.js';
+import { activatePlan, getActivePlan } from '../repos/plans.js';
+import {
+  acceptTerms, attachStudentToCoach, createSelfServeStudent, findCoachByChannel,
+  findStudentByChannel, getLatestAnamnesis, listStudentsOfCoach, touchChannel,
+  touchStudentSeen, updateStudent, type StudentContext,
+} from '../repos/students.js';
+import {
+  computeProgress, listCheckins, listMeasurements, recordMeasurement,
+  todayInTimezone, upsertCheckin,
+} from '../repos/tracking.js';
+import { generateDietPlan, generateProgressSummary, generateWorkoutPlan } from '../ai/generate.js';
+import { nextStep, splitAnswers, stepById, progressLabel, type AnswerValue } from './anamnesis.js';
+import { db, unwrap, type Coach } from '../lib/db.js';
+import {
+  findOpenInvite, getCoach, linkCoachChannel, redeemInvite,
+} from '../repos/invites.js';
+import {
+  buildCheckoutLink, buildPortalLink, canUseAi, formatPrice, listStudentProducts,
+} from '../billing/plans.js';
+import { scheduleNextCheckinReminder } from '../jobs/scheduler.js';
+import { attachPhotoToToday, deleteAllPhotos, storeProgressPhoto } from '../repos/media.js';
+
+/**
+ * Roteador do bot. Recebe uma mensagem já normalizada e devolve as respostas.
+ *
+ * É deliberadamente puro em relação ao canal: não sabe se veio do Telegram ou
+ * do WhatsApp. Toda a lógica de produto vive aqui, e é por isso que suportar a
+ * segunda plataforma custa um adapter, não uma segunda implementação.
+ */
+
+export async function handleMessage(msg: InboundMessage): Promise<OutboundMessage[]> {
+  const input = (msg.callbackData ?? msg.text ?? '').trim();
+
+  let ctx = await findStudentByChannel(msg.channel, msg.externalId);
+
+  if (!ctx) {
+    // Antes de criar aluno, verifica se este chat é de um coach já vinculado —
+    // senão o profissional viraria aluno de si mesmo na primeira mensagem.
+    const coach = await findCoachByChannel(msg.channel, msg.externalId);
+    if (coach) return handleCoachMessage(coach, msg, input);
+
+    // `/vincular CODIGO` é como um coach conecta o chat ao perfil dele. Tem que
+    // ser tratado aqui, antes de qualquer cadastro de aluno.
+    if (/^\/vincular\b/i.test(input)) {
+      return linkCoachAccount(msg, input);
+    }
+
+    ctx = await createSelfServeStudent(msg.channel, msg.externalId, msg.displayName);
+    logger.info({ studentId: ctx.student.id, channel: msg.channel }, 'novo aluno');
+    return welcome();
+  }
+
+  await Promise.all([touchChannel(ctx.channel.id), touchStudentSeen(ctx.student.id)]);
+  await logMessage({
+    kind: msg.channel,
+    externalId: msg.externalId,
+    studentId: ctx.student.id,
+    direction: 'in',
+    body: input.slice(0, 2000),
+    providerMessageId: msg.providerMessageId,
+  });
+
+  try {
+    return await route(ctx, msg, input);
+  } catch (err) {
+    if (!(err instanceof DomainError) && !(err instanceof ForbiddenError)) {
+      logger.error({ err, studentId: ctx.student.id }, 'falha ao tratar mensagem');
+    }
+    return [{ text: toUserMessage(err), parseMode: 'plain' }];
+  }
+}
+
+async function route(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+): Promise<OutboundMessage[]> {
+  const lower = input.toLowerCase();
+
+  // /cancelar tem prioridade sobre qualquer fluxo em andamento: é a saída de
+  // emergência de quem se perdeu no meio de um questionário.
+  if (lower === '/cancelar' || lower === 'cancelar') {
+    await clearState(msg.channel, msg.externalId);
+    return [{ text: 'Beleza, cancelei. Manda /menu quando quiser recomeçar.', parseMode: 'plain' }];
+  }
+
+  // Foto sem legenda é foto de progresso. Precisa vir antes do roteamento por
+  // texto: com `input` vazio, cairia no "não entendi" — que é como o bot se
+  // comportava e era péssimo para quem acabou de mandar uma foto do espelho.
+  if (msg.media?.kind === 'image' && !input) {
+    return handleProgressPhoto(ctx, msg);
+  }
+
+  const state = await getState(msg.channel, msg.externalId);
+  if (state && state.step !== 'idle' && !lower.startsWith('/')) {
+    return continueFlow(ctx, msg, input, state.step, state.draft);
+  }
+
+  switch (true) {
+    case lower === '/start' || lower === '/comecar' || lower === '/começar':
+      return welcome();
+
+    case lower === 'aceito' || input === 'accept:terms':
+      await acceptTerms(ctx.student.id);
+      return [
+        { text: '✅ Registrado, obrigado.', parseMode: 'plain' },
+        ...(await startAnamnesis(ctx, msg)),
+      ];
+
+    case lower === '/menu' || input === 'menu:main':
+      return [mainMenu(ctx)];
+
+    case lower === '/anamnese' || input === 'menu:anamnesis':
+      return startAnamnesis(ctx, msg);
+
+    case lower === '/peso' || input === 'menu:weight':
+      await setState(msg.channel, msg.externalId, 'measure.weight', {});
+      return [{ text: 'Qual seu peso hoje, em quilos? (ex: 74,5)', parseMode: 'plain' }];
+
+    case lower === '/medidas' || input === 'menu:measures':
+      await setState(msg.channel, msg.externalId, 'measure.waist', {});
+      return [{ text: 'Vamos às medidas. Cintura em cm? (ou *pular*)', parseMode: 'markdown' }];
+
+    case lower === '/checkin' || input === 'menu:checkin':
+      return startCheckin(ctx, msg);
+
+    case lower === '/dieta' || input === 'menu:diet':
+      return showPlan(ctx, 'diet');
+
+    case lower === '/treino' || input === 'menu:workout':
+      return showPlan(ctx, 'workout');
+
+    case lower === '/progresso' || input === 'menu:progress':
+      return showProgress(ctx);
+
+    case lower === '/resumo' || input === 'menu:summary':
+      return aiSummary(ctx);
+
+    case input === 'ai:diet':
+      return generateAiPlan(ctx, 'diet');
+
+    case input === 'ai:workout':
+      return generateAiPlan(ctx, 'workout');
+
+    case input.startsWith('plan:accept:'):
+      return acceptAiPlan(ctx, input.slice('plan:accept:'.length));
+
+    case lower === '/perfil' || input === 'menu:profile':
+      return showProfile(ctx);
+
+    case lower === '/planos' || input === 'menu:products':
+      return showProducts(ctx);
+
+    case lower === '/assinatura' || input === 'menu:subscription':
+      return manageSubscription(ctx);
+
+    case input.startsWith('buy:'):
+      return startCheckout(ctx, input.slice('buy:'.length));
+
+    case /^\/convite\b/i.test(input):
+      return redeemStudentInvite(ctx, input);
+
+    case lower === '/apagar' || input === 'menu:delete':
+      return confirmDeletion();
+
+    case input === 'delete:confirm':
+      return deleteMyData(ctx, msg);
+
+    case lower === '/ajuda' || lower === '/help' || input === 'menu:help':
+      return [helpText(ctx)];
+
+    default:
+      return [
+        {
+          text:
+            'Não entendi. Toca num dos botões ou manda /menu para ver o que dá para fazer.',
+          parseMode: 'plain',
+        },
+        mainMenu(ctx),
+      ];
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Fotos de progresso
+// -----------------------------------------------------------------------------
+
+async function handleProgressPhoto(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  const media = msg.media!;
+
+  const path = await storeProgressPhoto(ctx.student.id, msg.channel, media.providerId);
+  const total = await attachPhotoToToday(ctx.student.id, path);
+
+  logger.info({ studentId: ctx.student.id, total }, 'foto de progresso guardada');
+
+  const messages: OutboundMessage[] = [
+    {
+      text:
+        total === 1
+          ? '📸 Foto de progresso guardada! Ela fica visível só para você e para seu profissional.'
+          : `📸 Guardada — ${total} fotos registradas hoje.`,
+      parseMode: 'plain',
+    },
+  ];
+
+  // Aproveita o momento: quem manda foto costuma estar disposto a pesar.
+  const today = todayInTimezone(ctx.student.timezone);
+  const { data: hasCheckin } = await db
+    .from('checkins')
+    .select('id')
+    .eq('student_id', ctx.student.id)
+    .eq('reference_date', today)
+    .maybeSingle();
+
+  if (!hasCheckin) {
+    messages.push({
+      text: 'Quer registrar o peso de hoje também?',
+      parseMode: 'plain',
+      buttons: [
+        { label: '⚖️ Registrar peso', data: 'menu:weight' },
+        { label: '✅ Fazer check-in', data: 'menu:checkin' },
+      ],
+    });
+  }
+
+  return messages;
+}
+
+// -----------------------------------------------------------------------------
+// Coach no bot
+// -----------------------------------------------------------------------------
+
+/**
+ * Conecta o chat de um profissional ao perfil de coach dele.
+ *
+ * O código vem do painel e vale uma vez só. Sem isso o coach não teria como
+ * receber aviso de check-in dos alunos pelo mesmo canal que eles usam.
+ */
+async function linkCoachAccount(
+  msg: InboundMessage,
+  input: string,
+): Promise<OutboundMessage[]> {
+  const code = input.replace(/^\/vincular\s*/i, '').trim();
+
+  if (!code) {
+    return [
+      {
+        text:
+          'Para conectar sua conta de profissional, mande:\n\n`/vincular SEUCODIGO`\n\n' +
+          'O código está no painel, em *Alunos → Conectar meu chat*.',
+        parseMode: 'markdown',
+      },
+    ];
+  }
+
+  const invite = await findOpenInvite(code);
+  if (!invite || invite.kind !== 'coach_link') {
+    return [{ text: 'Esse código não é válido ou já foi usado. Gere outro no painel.', parseMode: 'plain' }];
+  }
+
+  const claimed = await redeemInvite(invite.id, null);
+  if (!claimed) {
+    return [{ text: 'Esse código acabou de ser usado. Gere outro no painel.', parseMode: 'plain' }];
+  }
+
+  const coach = await getCoach(invite.coach_id);
+  await linkCoachChannel(coach.id, msg.channel, msg.externalId, msg.displayName);
+
+  logger.info({ coachId: coach.id, channel: msg.channel }, 'coach vinculou o chat');
+
+  return [
+    {
+      text:
+        `✅ Pronto, ${coach.full_name}! Seu chat está conectado.\n\n` +
+        'A partir de agora você recebe aqui os avisos dos seus alunos. ' +
+        'Manda /alunos para ver quem precisa de atenção.',
+      parseMode: 'plain',
+    },
+  ];
+}
+
+/**
+ * Menu do coach. Deliberadamente enxuto: prescrever é trabalho de painel, com
+ * tela grande. Pelo chat o profissional acompanha e reage.
+ */
+async function handleCoachMessage(
+  coach: Coach,
+  msg: InboundMessage,
+  input: string,
+): Promise<OutboundMessage[]> {
+  const lower = input.toLowerCase();
+
+  await db
+    .from('coach_channels')
+    .update({ last_inbound_at: new Date().toISOString() })
+    .eq('kind', msg.channel)
+    .eq('external_id', msg.externalId);
+
+  if (lower === '/alunos' || input === 'coach:students') {
+    const students = await listStudentsOfCoach(coach.id);
+    const active = students.filter((s) => s.status === 'active');
+
+    if (students.length === 0) {
+      return [
+        {
+          text:
+            'Você ainda não tem alunos. Gere um convite no painel, em ' +
+            '*Alunos → Convidar aluno*, e mande o código para a pessoa.',
+          parseMode: 'markdown',
+        },
+      ];
+    }
+
+    // Quem está sem check-in há mais de 3 dias — a pergunta que o coach faz.
+    const checkins = unwrap<{ student_id: string; reference_date: string }[]>(
+      await db
+        .from('checkins')
+        .select('student_id, reference_date')
+        .in('student_id', students.map((s) => s.id))
+        .order('reference_date', { ascending: false }),
+    );
+
+    const lastByStudent = new Map<string, string>();
+    for (const c of checkins) {
+      if (!lastByStudent.has(c.student_id)) lastByStudent.set(c.student_id, c.reference_date);
+    }
+
+    const threshold = Date.now() - 3 * 86_400_000;
+    const stale = active.filter((s) => {
+      const last = lastByStudent.get(s.id);
+      return !last || new Date(last).getTime() < threshold;
+    });
+
+    const lines = [
+      `👥 *${active.length}* ${active.length === 1 ? 'aluno ativo' : 'alunos ativos'} de ${students.length}`,
+      '',
+    ];
+
+    if (stale.length === 0) {
+      lines.push('✅ Todo mundo em dia com os check-ins.');
+    } else {
+      lines.push(`⚠️ *${stale.length} sem check-in há 3+ dias:*`);
+      lines.push(...stale.slice(0, 15).map((s) => `• ${s.full_name ?? 'Sem nome'}`));
+      if (stale.length > 15) lines.push(`_…e mais ${stale.length - 15}._`);
+    }
+
+    return [{ text: lines.join('\n'), parseMode: 'markdown' }];
+  }
+
+  if (lower === '/pendentes' || input === 'coach:review') {
+    const students = await listStudentsOfCoach(coach.id);
+    if (students.length === 0) return [{ text: 'Você ainda não tem alunos.', parseMode: 'plain' }];
+
+    const pending = unwrap<{ id: string; title: string; kind: string; student_id: string }[]>(
+      await db
+        .from('plans')
+        .select('id, title, kind, student_id')
+        .in('student_id', students.map((s) => s.id))
+        .eq('status', 'pending_review'),
+    );
+
+    if (pending.length === 0) {
+      return [{ text: '✅ Nenhum rascunho de IA aguardando revisão.', parseMode: 'plain' }];
+    }
+
+    const nameById = new Map(students.map((s) => [s.id, s.full_name]));
+    return [
+      {
+        text: [
+          `📝 *${pending.length}* ${pending.length === 1 ? 'rascunho aguardando' : 'rascunhos aguardando'} revisão:`,
+          '',
+          ...pending.map(
+            (p) => `• ${nameById.get(p.student_id) ?? 'Aluno'} — ${p.kind === 'diet' ? 'dieta' : 'treino'}`,
+          ),
+          '',
+          '_Aprove no painel, em Revisão de IA._',
+        ].join('\n'),
+        parseMode: 'markdown',
+      },
+    ];
+  }
+
+  return [
+    {
+      text: [
+        `Olá, ${coach.full_name}!`,
+        '',
+        '*Comandos*',
+        '/alunos — quem precisa de atenção',
+        '/pendentes — rascunhos de IA para revisar',
+        '',
+        '_Para prescrever e ver relatórios completos, use o painel._',
+      ].join('\n'),
+      parseMode: 'markdown',
+      buttons: [
+        { label: '👥 Meus alunos', data: 'coach:students' },
+        { label: '📝 Pendentes', data: 'coach:review' },
+      ],
+    },
+  ];
+}
+
+// -----------------------------------------------------------------------------
+// Convite de aluno, planos e exclusão
+// -----------------------------------------------------------------------------
+
+/**
+ * Resgate do convite que vincula o aluno a um professor.
+ *
+ * É o único caminho para o perfil 'coached'. A partir daqui o bot passa a
+ * negar geração e edição de plano para essa pessoa.
+ */
+async function redeemStudentInvite(
+  ctx: StudentContext,
+  input: string,
+): Promise<OutboundMessage[]> {
+  const code = input.replace(/^\/convite\s*/i, '').trim();
+
+  if (!code) {
+    return [
+      {
+        text:
+          'Se seu professor te passou um código, manda assim:\n\n`/convite CODIGO`',
+        parseMode: 'markdown',
+      },
+    ];
+  }
+
+  if (ctx.student.coach_id) {
+    return [
+      {
+        text: `Você já está vinculado a ${ctx.coach?.full_name ?? 'um professor'}.`,
+        parseMode: 'plain',
+      },
+    ];
+  }
+
+  const invite = await findOpenInvite(code);
+  if (!invite || invite.kind !== 'student_invite') {
+    return [
+      { text: 'Esse código não é válido ou já foi usado. Peça outro ao seu professor.', parseMode: 'plain' },
+    ];
+  }
+
+  // Vincula primeiro: se o limite de vagas do coach estourar, o código
+  // continua aberto para ele usar depois de liberar espaço.
+  await attachStudentToCoach(ctx.student.id, invite.coach_id);
+  await redeemInvite(invite.id, ctx.student.id);
+
+  const coach = await getCoach(invite.coach_id);
+  logger.info({ studentId: ctx.student.id, coachId: coach.id }, 'aluno vinculado a coach');
+
+  const messages: OutboundMessage[] = [
+    {
+      text:
+        `✅ Pronto! Agora você é acompanhado por *${coach.full_name}*` +
+        `${coach.professional_reg ? ` (${coach.professional_reg})` : ''}.\n\n` +
+        'Sua dieta e seu treino passam a ser prescritos por ele. ' +
+        'Aqui você consulta tudo e faz seus check-ins.',
+      parseMode: 'markdown',
+    },
+  ];
+
+  const anamnesis = await getLatestAnamnesis(ctx.student.id);
+  if (!anamnesis?.completed_at) {
+    messages.push({
+      text: 'Para ele te acompanhar bem, o próximo passo é a anamnese.',
+      parseMode: 'plain',
+      buttons: [{ label: '📋 Fazer anamnese', data: 'menu:anamnesis' }],
+    });
+  }
+
+  return messages;
+}
+
+/**
+ * Mostra os dados cadastrais e o que falta.
+ *
+ * A geração por IA aponta para cá quando falta peso, altura, nascimento ou
+ * sexo — todos coletados na anamnese. Por isso o caminho de correção é refazer
+ * a anamnese, e não um segundo formulário que gravaria os mesmos campos.
+ */
+async function showProfile(ctx: StudentContext): Promise<OutboundMessage[]> {
+  const anamnesis = await getLatestAnamnesis(ctx.student.id);
+  const s = ctx.student;
+
+  const missing: string[] = [];
+  if (!s.full_name) missing.push('nome');
+  if (!s.birth_date) missing.push('data de nascimento');
+  if (!s.sex) missing.push('sexo biológico');
+  if (!s.height_cm) missing.push('altura');
+  if (!anamnesis?.weight_kg) missing.push('peso');
+
+  const sexLabel = s.sex
+    ? { female: 'feminino', male: 'masculino', other: 'não informado' }[s.sex]
+    : '—';
+
+  const lines = [
+    '*Seus dados*',
+    '',
+    `Nome: ${s.full_name ?? '—'}`,
+    `Nascimento: ${s.birth_date ? s.birth_date.split('-').reverse().join('/') : '—'}`,
+    `Sexo: ${sexLabel}`,
+    `Altura: ${s.height_cm ? `${s.height_cm} cm` : '—'}`,
+    `Peso: ${anamnesis?.weight_kg ? `${anamnesis.weight_kg} kg` : '—'}`,
+    '',
+    `Perfil: ${
+      { basic: 'Assistente Básico', ai: 'Assistente com IA', coached: 'Com professor' }[s.profile]
+    }`,
+  ];
+
+  if (ctx.coach) lines.push(`Professor: ${ctx.coach.full_name}`);
+
+  if (missing.length) {
+    lines.push('', `⚠️ Falta: ${missing.join(', ')}.`);
+    lines.push('Refazer a anamnese completa esses dados.');
+  }
+
+  return [
+    {
+      text: lines.join('\n'),
+      parseMode: 'markdown',
+      buttons: [
+        { label: '📋 Refazer anamnese', data: 'menu:anamnesis' },
+        { label: '⚖️ Atualizar peso', data: 'menu:weight' },
+      ],
+    },
+  ];
+}
+
+/**
+ * Abre o portal da Stripe para o aluno ver faturas, trocar o cartão ou
+ * cancelar sozinho — sem precisar falar com ninguém.
+ */
+async function manageSubscription(ctx: StudentContext): Promise<OutboundMessage[]> {
+  if (ctx.student.profile === 'coached') {
+    return [
+      {
+        text: `Sua assinatura é gerida por ${ctx.coach?.full_name ?? 'seu professor'}.`,
+        parseMode: 'plain',
+      },
+    ];
+  }
+
+  const url = await buildPortalLink(ctx.student.id);
+  if (!url) {
+    return [
+      {
+        text: 'Não encontrei uma assinatura ativa no seu cadastro. Manda /planos para assinar.',
+        parseMode: 'plain',
+      },
+    ];
+  }
+
+  return [
+    {
+      text:
+        'Aqui você vê suas faturas, troca o cartão ou cancela quando quiser:\n\n' +
+        `${url}\n\n` +
+        'O link vale por alguns minutos.',
+      parseMode: 'plain',
+    },
+  ];
+}
+
+async function showProducts(ctx: StudentContext): Promise<OutboundMessage[]> {
+  if (ctx.student.profile === 'coached') {
+    return [
+      {
+        text:
+          `Você é acompanhado por ${ctx.coach?.full_name ?? 'um professor'} — ` +
+          'a assinatura fica por conta dele, você não precisa pagar nada aqui.',
+        parseMode: 'plain',
+      },
+    ];
+  }
+
+  const products = await listStudentProducts();
+  if (products.length === 0) {
+    return [{ text: 'Ainda não há planos disponíveis. Volte em breve.', parseMode: 'plain' }];
+  }
+
+  const lines = ['*Planos disponíveis*', ''];
+  for (const p of products) {
+    const current = p.grants_profile === ctx.student.profile ? '  ✅ _seu plano atual_' : '';
+    lines.push(`*${p.name}* — ${formatPrice(p.amount_cents, p.currency)}/mês${current}`);
+    if (p.description) lines.push(`_${p.description}_`);
+    lines.push('');
+  }
+
+  const buyable = products.filter((p) => p.grants_profile !== ctx.student.profile);
+
+  return [
+    {
+      text: lines.join('\n'),
+      parseMode: 'markdown',
+      buttons: buyable.map((p) => ({ label: `Assinar ${p.name}`, data: `buy:${p.code}` })),
+    },
+  ];
+}
+
+async function startCheckout(
+  ctx: StudentContext,
+  productCode: string,
+): Promise<OutboundMessage[]> {
+  const url = await buildCheckoutLink(ctx.student, productCode);
+  return [
+    {
+      text:
+        'Segue o link seguro para concluir a assinatura:\n\n' +
+        `${url}\n\n` +
+        'O pagamento é processado pela Stripe — eu não tenho acesso aos dados do seu cartão. ' +
+        'Assim que confirmar, seu acesso é liberado automaticamente.',
+      parseMode: 'plain',
+    },
+  ];
+}
+
+/** Confirmação em duas etapas: exclusão de dados de saúde não é reversível. */
+function confirmDeletion(): OutboundMessage[] {
+  return [
+    {
+      text: [
+        '⚠️ *Excluir todos os seus dados*',
+        '',
+        'Isso apaga em definitivo:',
+        '• sua anamnese',
+        '• seu histórico de peso e medidas',
+        '• todos os seus check-ins',
+        '• suas dietas e treinos',
+        '',
+        '*Não tem como desfazer.*',
+        '',
+        'Seu histórico de pagamentos é mantido sem vínculo com você, ' +
+          'porque a legislação fiscal exige essa guarda.',
+        '',
+        'Tem certeza?',
+      ].join('\n'),
+      parseMode: 'markdown',
+      buttons: [
+        { label: 'Sim, apagar tudo', data: 'delete:confirm' },
+        { label: 'Cancelar', data: 'menu:main' },
+      ],
+    },
+  ];
+}
+
+async function deleteMyData(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  // Os arquivos do Storage não caem por cascata do banco. Precisam sair antes,
+  // senão a foto de progresso sobreviveria ao pedido de exclusão — que é
+  // exatamente o que a LGPD não permite.
+  await deleteAllPhotos(ctx.student.id);
+
+  const { error } = await db.rpc('delete_student_data', { p_student_id: ctx.student.id });
+  if (error) throw new Error(`falha ao excluir dados: ${error.message}`);
+
+  await clearState(msg.channel, msg.externalId);
+  logger.info({ studentId: ctx.student.id }, 'dados do aluno excluídos a pedido');
+
+  return [
+    {
+      text:
+        '✅ Seus dados foram apagados.\n\n' +
+        'Obrigado por ter usado o serviço. Se um dia quiser voltar, ' +
+        'é só mandar /start — começamos do zero.',
+      parseMode: 'plain',
+    },
+  ];
+}
+
+// -----------------------------------------------------------------------------
+// Boas-vindas e menu
+// -----------------------------------------------------------------------------
+
+function welcome(): OutboundMessage[] {
+  return [
+    {
+      text: [
+        '👋 Olá! Sou seu assistente de acompanhamento.',
+        '',
+        'Comigo você registra peso e medidas, faz check-in do dia e consulta',
+        'sua dieta e seu treino — tudo por aqui mesmo.',
+        '',
+        '*Antes de começar, o mais importante:*',
+        'Eu não sou médico, nutricionista nem educador físico, e nada do que eu',
+        'mostrar aqui substitui uma consulta. Se você tem alguma condição de',
+        'saúde, procure um profissional antes de mudar dieta ou treino.',
+        '',
+        'Seus dados ficam guardados de forma privada e são usados só para o seu',
+        'acompanhamento. Você pode pedir exclusão a qualquer momento com /apagar.',
+        '',
+        'Topa seguir?',
+      ].join('\n'),
+      parseMode: 'markdown',
+      buttons: [{ label: 'Aceito, vamos lá', data: 'accept:terms' }],
+    },
+  ];
+}
+
+function mainMenu(ctx: StudentContext): OutboundMessage {
+  const isCoached = ctx.student.profile === 'coached';
+  const buttons = [
+    { label: '✅ Check-in', data: 'menu:checkin' },
+    { label: '⚖️ Peso', data: 'menu:weight' },
+    { label: '📏 Medidas', data: 'menu:measures' },
+    { label: '🥗 Minha dieta', data: 'menu:diet' },
+    { label: '🏋️ Meu treino', data: 'menu:workout' },
+    { label: '📊 Progresso', data: 'menu:progress' },
+  ];
+
+  const header = isCoached
+    ? `Você é acompanhado por *${ctx.coach?.full_name ?? 'seu professor'}*.`
+    : 'O que você quer fazer?';
+
+  return { text: `${header}\n\nEscolha uma opção:`, parseMode: 'markdown', buttons };
+}
+
+function helpText(ctx: StudentContext): OutboundMessage {
+  const lines = [
+    '*Comandos*',
+    '/menu — abre o menu',
+    '/checkin — check-in do dia',
+    '/peso — registrar peso',
+    '/medidas — registrar medidas',
+    '/dieta — ver sua dieta',
+    '/treino — ver seu treino',
+    '/progresso — seu resumo de progresso',
+    '/anamnese — refazer a anamnese',
+    '/perfil — ver seus dados cadastrais',
+    '/cancelar — sair de um fluxo',
+    '/apagar — excluir seus dados',
+  ];
+
+  if (ctx.student.profile === 'coached') {
+    lines.push('', '_Sua dieta e seu treino são prescritos pelo seu professor._');
+  } else {
+    lines.push('/planos — ver e assinar planos');
+    lines.push('/assinatura — faturas, cartão e cancelamento');
+    lines.push('/convite — entrar com o código de um professor');
+  }
+
+  return { text: lines.join('\n'), parseMode: 'markdown' };
+}
+
+// -----------------------------------------------------------------------------
+// Anamnese
+// -----------------------------------------------------------------------------
+
+async function startAnamnesis(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  if (!ctx.student.terms_accepted_at) {
+    return welcome();
+  }
+
+  const first = nextStep({});
+  if (!first) return [{ text: 'Questionário indisponível.', parseMode: 'plain' }];
+
+  await setState(msg.channel, msg.externalId, `anamnesis.${first.id}`, { answers: {} });
+
+  return [
+    {
+      text: [
+        '📋 *Anamnese*',
+        '',
+        'São ~15 perguntas rápidas. Elas são a base de tudo: sem elas eu não',
+        'consigo montar nada seguro, e seu professor não tem contexto.',
+        '',
+        'Pode responder com calma. Se quiser parar, manda /cancelar.',
+      ].join('\n'),
+      parseMode: 'markdown',
+    },
+    askStep(first.id),
+  ];
+}
+
+function askStep(stepId: string): OutboundMessage {
+  const step = stepById(stepId)!;
+  return {
+    text: `${step.prompt}\n${progressLabel(stepId)}`,
+    parseMode: 'markdown',
+    buttons: step.buttons,
+  };
+}
+
+async function continueAnamnesis(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepId: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  const step = stepById(stepId);
+  if (!step) {
+    await clearState(msg.channel, msg.externalId);
+    return [{ text: 'Perdi o fio da meada. Manda /anamnese para recomeçar.', parseMode: 'plain' }];
+  }
+
+  const answers = (draft.answers ?? {}) as Record<string, AnswerValue>;
+  const parsed = step.parse(input);
+
+  if ('error' in parsed) {
+    return [
+      { text: `${parsed.error}${step.hint ? `\n_${step.hint}_` : ''}`, parseMode: 'markdown', buttons: step.buttons },
+    ];
+  }
+
+  answers[step.id] = parsed.value;
+  const following = nextStep(answers, step.id);
+
+  if (following) {
+    await setState(msg.channel, msg.externalId, `anamnesis.${following.id}`, { answers });
+    return [askStep(following.id)];
+  }
+
+  await finishAnamnesis(ctx, answers);
+  await clearState(msg.channel, msg.externalId);
+
+  const refreshed = await findStudentByChannel(msg.channel, msg.externalId);
+  return completionMessages(refreshed ?? ctx);
+}
+
+async function finishAnamnesis(
+  ctx: StudentContext,
+  answers: Record<string, AnswerValue>,
+): Promise<void> {
+  const { studentPatch, anamnesisColumns, raw } = splitAnswers(answers);
+
+  if (Object.keys(studentPatch).length) {
+    await updateStudent(ctx.student.id, studentPatch as never);
+  }
+
+  const previous = await getLatestAnamnesis(ctx.student.id);
+  unwrap(
+    await db
+      .from('anamneses')
+      .insert({
+        student_id: ctx.student.id,
+        version: (previous?.version ?? 0) + 1,
+        answers: raw,
+        ...anamnesisColumns,
+        completed_at: new Date().toISOString(),
+      })
+      .select('id')
+      .single(),
+  );
+
+  await updateStudent(ctx.student.id, { status: 'active' });
+
+  // Aluno recém-ativado entra na corrente de lembretes.
+  void scheduleNextCheckinReminder(ctx.student.id, ctx.student.timezone).catch((err) =>
+    logger.warn({ err, studentId: ctx.student.id }, 'não consegui agendar o lembrete'),
+  );
+
+  // O peso da anamnese vira o primeiro ponto da série histórica — senão o
+  // gráfico de progresso começaria vazio até o primeiro /peso.
+  const weight = anamnesisColumns.weight_kg;
+  if (typeof weight === 'number') {
+    await recordMeasurement({ studentId: ctx.student.id, weightKg: weight });
+  }
+}
+
+function completionMessages(ctx: StudentContext): OutboundMessage[] {
+  const done: OutboundMessage = {
+    text: '✅ *Anamnese concluída!* Obrigado — isso muda tudo na qualidade do acompanhamento.',
+    parseMode: 'markdown',
+  };
+
+  if (ctx.student.profile === 'coached') {
+    return [
+      done,
+      {
+        text: `Avisei ${ctx.coach?.full_name ?? 'seu professor'}. Assim que a prescrição estiver pronta, você recebe por aqui.`,
+        parseMode: 'plain',
+      },
+      mainMenu(ctx),
+    ];
+  }
+
+  if (ctx.student.profile === 'ai' && features.ai) {
+    return [
+      done,
+      {
+        text: 'Quer que eu monte uma sugestão de dieta ou de treino agora?',
+        parseMode: 'plain',
+        buttons: [
+          { label: '🥗 Sugerir dieta', data: 'ai:diet' },
+          { label: '🏋️ Sugerir treino', data: 'ai:workout' },
+          { label: 'Agora não', data: 'menu:main' },
+        ],
+      },
+    ];
+  }
+
+  return [done, mainMenu(ctx)];
+}
+
+// -----------------------------------------------------------------------------
+// Peso, medidas e check-in
+// -----------------------------------------------------------------------------
+
+async function continueFlow(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  step: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  if (step.startsWith('anamnesis.')) {
+    return continueAnamnesis(ctx, msg, input, step.slice('anamnesis.'.length), draft);
+  }
+  if (step.startsWith('measure.')) {
+    return continueMeasure(ctx, msg, input, step.slice('measure.'.length), draft);
+  }
+  if (step.startsWith('checkin.')) {
+    return continueCheckin(ctx, msg, input, step.slice('checkin.'.length), draft);
+  }
+
+  await clearState(msg.channel, msg.externalId);
+  return [mainMenu(ctx)];
+}
+
+/** Ordem das perguntas de medida; cada uma é opcional via "pular". */
+const MEASURE_SEQUENCE = [
+  { key: 'weight', label: 'peso', unit: 'kg', column: 'weightKg', min: 25, max: 400 },
+  { key: 'waist', label: 'cintura', unit: 'cm', column: 'waistCm', min: 30, max: 250 },
+  { key: 'hip', label: 'quadril', unit: 'cm', column: 'hipCm', min: 30, max: 250 },
+  { key: 'chest', label: 'peito', unit: 'cm', column: 'chestCm', min: 30, max: 250 },
+  { key: 'arm', label: 'braço', unit: 'cm', column: 'armCm', min: 10, max: 100 },
+  { key: 'thigh', label: 'coxa', unit: 'cm', column: 'thighCm', min: 20, max: 150 },
+] as const;
+
+async function continueMeasure(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  const index = MEASURE_SEQUENCE.findIndex((m) => m.key === stepKey);
+  if (index === -1) {
+    await clearState(msg.channel, msg.externalId);
+    return [mainMenu(ctx)];
+  }
+
+  const current = MEASURE_SEQUENCE[index]!;
+  const values = (draft.values ?? {}) as Record<string, number>;
+  const skipped = ['pular', 'skip', '-', 'nao', 'não'].includes(input.trim().toLowerCase());
+
+  if (!skipped) {
+    const n = Number(input.trim().replace(',', '.').replace(/[^\d.]/g, ''));
+    if (!Number.isFinite(n) || n < current.min || n > current.max) {
+      return [
+        {
+          text: `Preciso de um número entre ${current.min} e ${current.max} para ${current.label}, ou *pular*.`,
+          parseMode: 'markdown',
+        },
+      ];
+    }
+    values[current.column] = Number(n.toFixed(1));
+  }
+
+  // Fluxo /peso pergunta só o peso e encerra.
+  const onlyWeight = stepKey === 'weight' && draft.onlyWeight !== false;
+  const next = onlyWeight ? undefined : MEASURE_SEQUENCE[index + 1];
+
+  if (next) {
+    await setState(msg.channel, msg.externalId, `measure.${next.key}`, { values, onlyWeight: false });
+    return [
+      { text: `E ${next.label} em ${next.unit}? (ou *pular*)`, parseMode: 'markdown' },
+    ];
+  }
+
+  await clearState(msg.channel, msg.externalId);
+
+  if (Object.keys(values).length === 0) {
+    return [{ text: 'Não registrei nada dessa vez.', parseMode: 'plain' }, mainMenu(ctx)];
+  }
+
+  await recordMeasurement({ studentId: ctx.student.id, ...values });
+
+  const summary = Object.entries(values)
+    .map(([col, v]) => {
+      const meta = MEASURE_SEQUENCE.find((m) => m.column === col)!;
+      return `${meta.label}: ${v} ${meta.unit}`;
+    })
+    .join(' · ');
+
+  return [
+    { text: `✅ Registrado — ${summary}`, parseMode: 'plain' },
+    ...(await weightFeedback(ctx)),
+  ];
+}
+
+/** Compara com o registro anterior para dar retorno em vez de só confirmar. */
+async function weightFeedback(ctx: StudentContext): Promise<OutboundMessage[]> {
+  const history = await listMeasurements(ctx.student.id, 2);
+  const [latest, previous] = history;
+  if (!latest?.weight_kg || !previous?.weight_kg) return [];
+
+  const delta = Number((latest.weight_kg - previous.weight_kg).toFixed(1));
+  if (delta === 0) return [{ text: 'Mesmo peso do último registro.', parseMode: 'plain' }];
+
+  const arrow = delta > 0 ? '📈' : '📉';
+  return [
+    {
+      text: `${arrow} ${delta > 0 ? '+' : ''}${delta} kg desde o último registro.`,
+      parseMode: 'plain',
+    },
+  ];
+}
+
+const CHECKIN_SEQUENCE = ['diet', 'workout', 'energy', 'notes'] as const;
+
+async function startCheckin(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  await setState(msg.channel, msg.externalId, 'checkin.diet', {});
+  return [
+    {
+      text: 'Como foi sua aderência à dieta hoje?',
+      parseMode: 'plain',
+      buttons: [
+        { label: '💯 100%', data: '100' },
+        { label: '👍 ~75%', data: '75' },
+        { label: '😐 ~50%', data: '50' },
+        { label: '👎 ~25%', data: '25' },
+      ],
+    },
+  ];
+}
+
+async function continueCheckin(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  const data = (draft.data ?? {}) as Record<string, unknown>;
+
+  switch (stepKey) {
+    case 'diet': {
+      const pct = Number(input.replace(/\D/g, ''));
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        return [{ text: 'Escolhe uma das opções, ou manda um número de 0 a 100.', parseMode: 'plain' }];
+      }
+      data.dietAdherencePct = pct;
+      await setState(msg.channel, msg.externalId, 'checkin.workout', { data });
+      return [
+        {
+          text: 'Treinou hoje?',
+          parseMode: 'plain',
+          buttons: [
+            { label: '✅ Treinei', data: 'sim' },
+            { label: '❌ Não treinei', data: 'nao' },
+            { label: '😴 Dia de descanso', data: 'descanso' },
+          ],
+        },
+      ];
+    }
+
+    case 'workout': {
+      const v = input.trim().toLowerCase();
+      // Descanso planejado não conta como falha — marcamos null, não false.
+      data.workoutCompleted = v === 'descanso' ? null : ['sim', 's', 'yes'].includes(v);
+      await setState(msg.channel, msg.externalId, 'checkin.energy', { data });
+      return [
+        {
+          text: 'Como está sua energia hoje, de 1 a 5?',
+          parseMode: 'plain',
+          buttons: [
+            { label: '1 😴', data: '1' },
+            { label: '2', data: '2' },
+            { label: '3 🙂', data: '3' },
+            { label: '4', data: '4' },
+            { label: '5 🔥', data: '5' },
+          ],
+        },
+      ];
+    }
+
+    case 'energy': {
+      const n = Number(input.replace(/\D/g, ''));
+      if (!Number.isInteger(n) || n < 1 || n > 5) {
+        return [{ text: 'Um número de 1 a 5.', parseMode: 'plain' }];
+      }
+      data.energyLevel = n;
+      await setState(msg.channel, msg.externalId, 'checkin.notes', { data });
+      return [
+        {
+          text: 'Quer deixar alguma observação? (ou manda *pular*)',
+          parseMode: 'markdown',
+          buttons: [{ label: 'Pular', data: 'pular' }],
+        },
+      ];
+    }
+
+    case 'notes': {
+      const v = input.trim();
+      if (!['pular', 'skip', '-'].includes(v.toLowerCase())) {
+        data.notes = v.slice(0, 1000);
+      }
+
+      const referenceDate = todayInTimezone(ctx.student.timezone);
+      await upsertCheckin({
+        studentId: ctx.student.id,
+        referenceDate,
+        dietAdherencePct: data.dietAdherencePct as number,
+        workoutCompleted: data.workoutCompleted as boolean | null,
+        energyLevel: data.energyLevel as number,
+        notes: (data.notes as string) ?? null,
+      });
+      await clearState(msg.channel, msg.externalId);
+
+      // Cada check-in agenda o lembrete do dia seguinte, formando uma corrente.
+      // Falha aqui não pode derrubar o check-in que o aluno acabou de fazer.
+      void scheduleNextCheckinReminder(ctx.student.id, ctx.student.timezone).catch((err) =>
+        logger.warn({ err, studentId: ctx.student.id }, 'não consegui agendar o lembrete'),
+      );
+
+      const checkins = await listCheckins(ctx.student.id, 30);
+      const stats = computeProgress(checkins, [], 30);
+
+      return [
+        {
+          text: [
+            '✅ *Check-in registrado!*',
+            '',
+            stats.currentStreakDays > 1
+              ? `🔥 ${stats.currentStreakDays} dias seguidos. Continua assim.`
+              : 'Primeiro passo dado. Amanhã tem mais.',
+          ].join('\n'),
+          parseMode: 'markdown',
+        },
+      ];
+    }
+
+    default:
+      await clearState(msg.channel, msg.externalId);
+      return [mainMenu(ctx)];
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Planos
+// -----------------------------------------------------------------------------
+
+async function showPlan(
+  ctx: StudentContext,
+  kind: 'diet' | 'workout',
+): Promise<OutboundMessage[]> {
+  const plan = await getActivePlan(ctx.student.id, kind);
+  const label = kind === 'diet' ? 'dieta' : 'treino';
+
+  if (plan) {
+    const body = kind === 'diet' ? formatDietPlan(plan) : formatWorkoutPlan(plan);
+    const footer = plan.created_by === 'ai' ? `\n\n${AI_DISCLAIMER_SHORT}` : '';
+    return [{ text: body + footer, parseMode: 'markdown' }];
+  }
+
+  // Aluno com professor nunca recebe oferta de gerar plano — quem prescreve
+  // é o profissional. Esta é a regra central do perfil 'coached'.
+  if (ctx.student.profile === 'coached') {
+    return [
+      {
+        text:
+          `Você ainda não tem ${label} publicada por ${ctx.coach?.full_name ?? 'seu professor'}. ` +
+          'Assim que ele publicar, aparece aqui.',
+        parseMode: 'plain',
+      },
+    ];
+  }
+
+  if (ctx.student.profile === 'ai' && features.ai) {
+    return [
+      {
+        text: `Você ainda não tem ${label} cadastrada. Quer que eu monte uma sugestão?`,
+        parseMode: 'plain',
+        buttons: [
+          { label: `Sugerir ${label}`, data: kind === 'diet' ? 'ai:diet' : 'ai:workout' },
+          { label: 'Agora não', data: 'menu:main' },
+        ],
+      },
+    ];
+  }
+
+  return [
+    {
+      text:
+        `Você ainda não tem ${label} cadastrada. No plano básico, seu ${label} é ` +
+        'cadastrado pelo painel. Fale com seu profissional ou ative o assistente com IA.',
+      parseMode: 'plain',
+    },
+  ];
+}
+
+async function generateAiPlan(
+  ctx: StudentContext,
+  kind: 'diet' | 'workout',
+): Promise<OutboundMessage[]> {
+  if (ctx.student.profile === 'coached') {
+    throw new ForbiddenError(
+      'Sua dieta e seu treino são prescritos pelo seu professor — eu não gero nada por cima disso.',
+    );
+  }
+  // Confere perfil *e* assinatura. Só o perfil deixaria uma janela entre o
+  // cancelamento no Stripe e a chegada do webhook em que a IA seguiria ativa.
+  if (!(await canUseAi(ctx.student))) {
+    throw new ForbiddenError(
+      'A geração com IA faz parte do plano Assistente com IA. Manda /planos para ver como ativar.',
+    );
+  }
+  if (!features.ai) {
+    throw new DomainError('A geração com IA está temporariamente indisponível.');
+  }
+
+  const anamnesis = await getLatestAnamnesis(ctx.student.id);
+  const verdict = evaluateAiEligibility(ctx.student, anamnesis);
+  if (!verdict.allowed) {
+    return [{ text: verdict.message!, parseMode: 'plain' }];
+  }
+
+  const result =
+    kind === 'diet'
+      ? await generateDietPlan(ctx.student, anamnesis)
+      : await generateWorkoutPlan(ctx.student, anamnesis);
+
+  const body =
+    kind === 'diet' ? formatDietPlan(result.plan) : formatWorkoutPlan(result.plan);
+
+  const messages: OutboundMessage[] = [{ text: body, parseMode: 'markdown' }];
+
+  if (result.warnings.length) {
+    messages.push({
+      text:
+        '⚠️ Revisei a sugestão e encontrei pontos fora do esperado:\n' +
+        result.warnings.map((w) => `• ${w}`).join('\n') +
+        '\n\nRecomendo fortemente validar com um profissional antes de seguir.',
+      parseMode: 'plain',
+    });
+  }
+
+  messages.push({
+    text: `${AI_DISCLAIMER}\n\nQuer adotar esta sugestão como seu plano atual?`,
+    parseMode: 'markdown',
+    buttons: [
+      { label: 'Li e aceito', data: `plan:accept:${result.plan.id}` },
+      { label: 'Descartar', data: 'menu:main' },
+    ],
+  });
+
+  return messages;
+}
+
+/**
+ * Aceite explícito do aluno avulso.
+ *
+ * É este aceite que move o plano de 'pending_review' para 'active' e marca a
+ * geração como 'auto_released' — o registro de que o disclaimer foi mostrado
+ * e aceito antes de virar prescrição vigente.
+ */
+async function acceptAiPlan(ctx: StudentContext, planId: string): Promise<OutboundMessage[]> {
+  if (ctx.student.profile === 'coached') {
+    throw new ForbiddenError('Planos do seu professor só ele pode ativar.');
+  }
+
+  const plan = unwrap<{ id: string; student_id: string; ai_generation_id: string | null }>(
+    await db.from('plans').select('id, student_id, ai_generation_id').eq('id', planId).single(),
+  );
+  if (plan.student_id !== ctx.student.id) {
+    throw new ForbiddenError('Esse plano não é seu.');
+  }
+
+  await activatePlan(planId, null);
+  if (plan.ai_generation_id) {
+    await db
+      .from('ai_generations')
+      .update({ review_status: 'auto_released', reviewed_at: new Date().toISOString() })
+      .eq('id', plan.ai_generation_id);
+  }
+
+  return [
+    {
+      text: '✅ Pronto, esse é seu plano atual. Consulta quando quiser com /dieta ou /treino.',
+      parseMode: 'plain',
+    },
+    mainMenu(ctx),
+  ];
+}
+
+// -----------------------------------------------------------------------------
+// Progresso
+// -----------------------------------------------------------------------------
+
+async function showProgress(ctx: StudentContext): Promise<OutboundMessage[]> {
+  const periodDays = 30;
+  const [checkins, measurements] = await Promise.all([
+    listCheckins(ctx.student.id, periodDays),
+    listMeasurements(ctx.student.id, 100),
+  ]);
+
+  const stats = computeProgress(checkins, measurements, periodDays);
+  if (stats.checkinCount === 0 && measurements.length === 0) {
+    return [
+      {
+        text: 'Ainda não tenho dados seus. Manda /checkin ou /peso para começarmos a série.',
+        parseMode: 'plain',
+      },
+    ];
+  }
+
+  const messages: OutboundMessage[] = [
+    { text: formatProgress(stats, periodDays), parseMode: 'markdown' },
+  ];
+
+  if (features.ai && ctx.student.profile !== 'coached' && stats.checkinCount >= 3) {
+    messages.push({
+      text: 'Quer que eu escreva uma leitura do seu progresso?',
+      parseMode: 'plain',
+      buttons: [{ label: '✨ Gerar leitura', data: 'menu:summary' }],
+    });
+  }
+
+  return messages;
+}
+
+async function aiSummary(ctx: StudentContext): Promise<OutboundMessage[]> {
+  if (!features.ai) throw new DomainError('O resumo por IA está indisponível no momento.');
+
+  const periodDays = 30;
+  const [checkins, measurements] = await Promise.all([
+    listCheckins(ctx.student.id, periodDays),
+    listMeasurements(ctx.student.id, 100),
+  ]);
+  const stats = computeProgress(checkins, measurements, periodDays);
+
+  const summary = await generateProgressSummary(
+    {
+      studentName: ctx.student.full_name ?? 'Aluno',
+      periodDays,
+      ...stats,
+      recentNotes: checkins.map((c) => c.notes).filter((n): n is string => Boolean(n)),
+    },
+    { studentId: ctx.student.id },
+  );
+
+  return [{ text: `${summary}\n\n${AI_DISCLAIMER_SHORT}`, parseMode: 'plain' }];
+}

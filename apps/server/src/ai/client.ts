@@ -1,0 +1,188 @@
+import { config } from '../config.js';
+import { db, unwrap } from '../lib/db.js';
+import { logger } from '../lib/logger.js';
+
+/**
+ * Cliente OpenRouter.
+ *
+ * OpenRouter fala o dialeto da API de chat da OpenAI, então trocar de modelo
+ * é mudar uma string em `AI_MODEL` — não mexe em código. Toda chamada é
+ * registrada em `ai_generations` com prompt, resposta, custo e latência.
+ */
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export interface CompletionResult {
+  text: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  costUsdMicros: number;
+  latencyMs: number;
+  raw: unknown;
+}
+
+export class AiUnavailableError extends Error {}
+
+const REQUEST_TIMEOUT_MS = 60_000;
+
+export async function chatCompletion(
+  messages: ChatMessage[],
+  opts: { model?: string; temperature?: number; jsonMode?: boolean; maxTokens?: number } = {},
+): Promise<CompletionResult> {
+  if (!config.OPENROUTER_API_KEY) {
+    throw new AiUnavailableError('IA não configurada (OPENROUTER_API_KEY ausente).');
+  }
+
+  const model = opts.model ?? config.AI_MODEL;
+  const startedAt = Date.now();
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await fetch(`${config.OPENROUTER_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${config.OPENROUTER_API_KEY}`,
+        'Content-Type': 'application/json',
+        // OpenRouter usa estes dois para atribuição de tráfego.
+        'HTTP-Referer': config.PUBLIC_URL,
+        'X-Title': 'FitApp BR',
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: opts.temperature ?? 0.4,
+        max_tokens: opts.maxTokens ?? 4000,
+        ...(opts.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      }),
+    });
+  } catch (err) {
+    clearTimeout(timeout);
+    if ((err as Error).name === 'AbortError') {
+      throw new AiUnavailableError('A IA demorou demais para responder.');
+    }
+    throw err;
+  }
+  clearTimeout(timeout);
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    logger.error({ status: response.status, body: body.slice(0, 500) }, 'openrouter falhou');
+    throw new AiUnavailableError(
+      response.status === 429
+        ? 'A IA está sobrecarregada no momento. Tente de novo em alguns minutos.'
+        : 'A IA está indisponível no momento.',
+    );
+  }
+
+  const json = (await response.json()) as {
+    choices?: { message?: { content?: string } }[];
+    usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+    model?: string;
+  };
+
+  const text = json.choices?.[0]?.message?.content ?? '';
+  if (!text.trim()) throw new AiUnavailableError('A IA devolveu uma resposta vazia.');
+
+  return {
+    text,
+    model: json.model ?? model,
+    promptTokens: json.usage?.prompt_tokens ?? 0,
+    completionTokens: json.usage?.completion_tokens ?? 0,
+    // OpenRouter devolve custo em dólares; guardamos em micros para não perder
+    // centavo de fração em soma de muitas chamadas baratas.
+    costUsdMicros: Math.round((json.usage?.cost ?? 0) * 1_000_000),
+    latencyMs: Date.now() - startedAt,
+    raw: json,
+  };
+}
+
+/**
+ * Extrai JSON de uma resposta de modelo.
+ *
+ * Mesmo com json_object ligado alguns modelos embrulham em cerca de código ou
+ * escrevem uma frase antes. Em vez de confiar, recorta do primeiro `{` até o
+ * último `}` quando o parse direto falha.
+ */
+export function parseJsonResponse<T>(text: string): T {
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1)) as T;
+    }
+    throw new AiUnavailableError('A IA devolveu um formato que não consegui ler.');
+  }
+}
+
+export interface LogGenerationInput {
+  studentId?: string | null;
+  coachId?: string | null;
+  purpose: string;
+  systemPrompt: string;
+  userPrompt: string;
+  result?: CompletionResult;
+  guardrailFlags?: string[];
+  reviewStatus?: 'pending' | 'approved' | 'rejected' | 'auto_released';
+}
+
+export async function logGeneration(input: LogGenerationInput): Promise<string> {
+  const row = unwrap<{ id: string }>(
+    await db
+      .from('ai_generations')
+      .insert({
+        student_id: input.studentId ?? null,
+        coach_id: input.coachId ?? null,
+        purpose: input.purpose,
+        model: input.result?.model ?? config.AI_MODEL,
+        provider: 'openrouter',
+        system_prompt: input.systemPrompt,
+        user_prompt: input.userPrompt,
+        raw_response: (input.result?.raw as object) ?? null,
+        guardrail_flags: input.guardrailFlags ?? [],
+        review_status: input.reviewStatus ?? 'pending',
+        prompt_tokens: input.result?.promptTokens ?? null,
+        completion_tokens: input.result?.completionTokens ?? null,
+        cost_usd_micros: input.result?.costUsdMicros ?? null,
+        latency_ms: input.result?.latencyMs ?? null,
+      })
+      .select('id')
+      .single(),
+  );
+  return row.id;
+}
+
+/**
+ * Teto de gasto diário. Uma chave de API exposta ou um laço de retry mal feito
+ * consegue queimar centenas de dólares numa madrugada; isto para antes.
+ */
+export async function isWithinDailyBudget(): Promise<boolean> {
+  if (config.AI_DAILY_BUDGET_CENTS <= 0) return false;
+
+  const since = new Date(Date.now() - 86_400_000).toISOString();
+  const { data, error } = await db
+    .from('ai_generations')
+    .select('cost_usd_micros')
+    .gte('created_at', since);
+
+  if (error) {
+    logger.warn({ err: error }, 'não consegui apurar o gasto de IA; liberando por segurança');
+    return true;
+  }
+
+  const spentMicros = (data ?? []).reduce(
+    (sum, r) => sum + ((r as { cost_usd_micros: number | null }).cost_usd_micros ?? 0),
+    0,
+  );
+  return spentMicros / 10_000 < config.AI_DAILY_BUDGET_CENTS;
+}

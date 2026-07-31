@@ -1,0 +1,43 @@
+# HTTPS automático via Let's Encrypt. O Caddy pede e renova o certificado
+# sozinho; só é preciso que o domínio aponte para o IP do VPS antes de subir.
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode gzip zstd
+
+	# Webhooks e API vão para o backend.
+	handle /webhooks/* {
+		reverse_proxy server:3000
+	}
+
+	handle /api/* {
+		reverse_proxy server:3000
+	}
+
+	handle /health {
+		reverse_proxy server:3000
+	}
+
+	# Todo o resto é o painel Next.js.
+	handle {
+		reverse_proxy web:3001
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log {
+		output file /data/access.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+	}
+}

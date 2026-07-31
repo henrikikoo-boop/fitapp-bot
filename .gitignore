@@ -1,0 +1,28 @@
+node_modules/
+dist/
+.next/
+out/
+build/
+
+# Segredos — nunca versionar.
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Arquivos de processo e logs
+*.pid
+*.log
+cloudflared*.log
+cloudflared*.pid

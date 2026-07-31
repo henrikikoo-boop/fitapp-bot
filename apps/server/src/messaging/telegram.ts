@@ -1,0 +1,191 @@
+import { config } from '../config.js';
+import { logger } from '../lib/logger.js';
+import type { ChannelAdapter, InboundMessage, OutboundMessage, ReplyButton } from './types.js';
+
+/**
+ * Adapter do Telegram (Bot API via webhook).
+ *
+ * Falamos HTTP direto com api.telegram.org: o que precisamos é enviar mensagem,
+ * enviar teclado inline e responder callback. Uma biblioteca de framework
+ * traria um ciclo de vida próprio que brigaria com o Fastify.
+ */
+
+const API = config.TELEGRAM_API_BASE;
+
+interface TelegramUpdate {
+  update_id: number;
+  message?: {
+    message_id: number;
+    from?: { id: number; first_name?: string; last_name?: string; username?: string };
+    chat: { id: number };
+    text?: string;
+    photo?: { file_id: string }[];
+    voice?: { file_id: string; mime_type?: string };
+    document?: { file_id: string; mime_type?: string; file_name?: string };
+  };
+  callback_query?: {
+    id: string;
+    from: { id: number; first_name?: string; last_name?: string };
+    data?: string;
+    message?: { message_id: number; chat: { id: number } };
+  };
+}
+
+async function callApi<T>(method: string, body: unknown): Promise<T> {
+  const response = await fetch(`${API}/bot${config.TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const json = (await response.json()) as { ok: boolean; result?: T; description?: string };
+  if (!json.ok) {
+    throw new Error(`telegram ${method}: ${json.description ?? response.status}`);
+  }
+  return json.result as T;
+}
+
+/** Telegram aceita no máximo 8 botões por linha; 2 por linha lê melhor no celular. */
+function toInlineKeyboard(buttons: ReplyButton[]) {
+  const rows: { text: string; callback_data: string }[][] = [];
+  const perRow = buttons.length <= 3 ? 1 : 2;
+
+  for (let i = 0; i < buttons.length; i += perRow) {
+    rows.push(
+      buttons.slice(i, i + perRow).map((b) => ({
+        text: b.label,
+        // callback_data tem teto de 64 bytes na Bot API.
+        callback_data: b.data.slice(0, 64),
+      })),
+    );
+  }
+  return { inline_keyboard: rows };
+}
+
+/**
+ * Converte nosso markdown leve para o dialeto do Telegram.
+ *
+ * Usamos o Markdown *legado* de propósito: MarkdownV2 exige escapar 18
+ * caracteres, e um traço num nome de alimento ("pão low-carb") derruba a
+ * mensagem inteira. O legado aceita *negrito* e _itálico_, que é tudo que
+ * a gente usa.
+ */
+function toTelegramText(msg: OutboundMessage): { text: string; parse_mode?: string } {
+  if (msg.parseMode === 'markdown') {
+    return { text: msg.text, parse_mode: 'Markdown' };
+  }
+  return { text: msg.text };
+}
+
+export const telegramAdapter: ChannelAdapter = {
+  kind: 'telegram',
+
+  async send(externalId, message) {
+    const { text, parse_mode } = toTelegramText(message);
+    const payload: Record<string, unknown> = {
+      chat_id: externalId,
+      text,
+      ...(parse_mode ? { parse_mode } : {}),
+      ...(message.buttons?.length ? { reply_markup: toInlineKeyboard(message.buttons) } : {}),
+    };
+
+    try {
+      const result = await callApi<{ message_id: number }>('sendMessage', payload);
+      return { providerMessageId: String(result.message_id) };
+    } catch (err) {
+      // Markdown malformado é a causa mais comum de 400 aqui. Reenviar como
+      // texto puro entrega a informação, mesmo que sem formatação.
+      if (parse_mode && String(err).includes("can't parse entities")) {
+        logger.warn({ err }, 'markdown inválido; reenviando como texto puro');
+        const result = await callApi<{ message_id: number }>('sendMessage', {
+          ...payload,
+          text: message.text,
+          parse_mode: undefined,
+        });
+        return { providerMessageId: String(result.message_id) };
+      }
+      throw err;
+    }
+  },
+
+  /** Telegram não tem janela de atendimento; sempre podemos escrever. */
+  async canSendFreeform() {
+    return true;
+  },
+};
+
+/** Traduz um update do Telegram para o formato interno. `null` = ignorar. */
+export function parseTelegramUpdate(update: TelegramUpdate): InboundMessage | null {
+  if (update.callback_query) {
+    const cb = update.callback_query;
+    const chatId = cb.message?.chat.id ?? cb.from.id;
+    return {
+      channel: 'telegram',
+      externalId: String(chatId),
+      displayName: [cb.from.first_name, cb.from.last_name].filter(Boolean).join(' ') || undefined,
+      text: '',
+      callbackData: cb.data,
+      providerMessageId: cb.message ? String(cb.message.message_id) : undefined,
+      receivedAt: new Date(),
+      raw: update,
+    };
+  }
+
+  const message = update.message;
+  if (!message) return null;
+
+  const displayName =
+    [message.from?.first_name, message.from?.last_name].filter(Boolean).join(' ') || undefined;
+
+  const media = message.photo?.length
+    ? { kind: 'image' as const, providerId: message.photo[message.photo.length - 1]!.file_id }
+    : message.voice
+      ? { kind: 'audio' as const, providerId: message.voice.file_id, mimeType: message.voice.mime_type }
+      : message.document
+        ? {
+            kind: 'document' as const,
+            providerId: message.document.file_id,
+            mimeType: message.document.mime_type,
+          }
+        : undefined;
+
+  if (!message.text && !media) return null;
+
+  return {
+    channel: 'telegram',
+    externalId: String(message.chat.id),
+    displayName,
+    text: message.text ?? '',
+    media,
+    providerMessageId: String(message.message_id),
+    receivedAt: new Date(),
+    raw: update,
+  };
+}
+
+/** Tira o "relógio girando" do botão. Falha aqui não pode derrubar o fluxo. */
+export async function answerCallbackQuery(callbackQueryId: string): Promise<void> {
+  try {
+    await callApi('answerCallbackQuery', { callback_query_id: callbackQueryId });
+  } catch (err) {
+    logger.debug({ err }, 'answerCallbackQuery falhou (ignorado)');
+  }
+}
+
+export function extractCallbackQueryId(update: TelegramUpdate): string | undefined {
+  return update.callback_query?.id;
+}
+
+/** Registra o webhook na Telegram. Idempotente — roda a cada boot. */
+export async function registerTelegramWebhook(): Promise<void> {
+  const url = `${config.PUBLIC_URL.replace(/\/$/, '')}/webhooks/telegram`;
+  await callApi('setWebhook', {
+    url,
+    secret_token: config.TELEGRAM_WEBHOOK_SECRET,
+    allowed_updates: ['message', 'callback_query'],
+    drop_pending_updates: false,
+  });
+  logger.info({ url }, 'webhook do Telegram registrado');
+}
+
+export type { TelegramUpdate };
