@@ -2,10 +2,10 @@
 # sozinho; só é preciso que o domínio aponte para o IP do VPS antes de subir.
 
 {
-	email {$ACME_EMAIL}
+	email admin@rafiqueai.com.br
 }
 
-{$DOMAIN} {
+app.rafiqueai.com.br {
 	encode gzip zstd
 
 	# Webhooks e API vão para o backend.
