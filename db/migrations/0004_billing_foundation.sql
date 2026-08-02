@@ -152,7 +152,7 @@ insert into billing_plan_quotas (plan_id, quota_key, bucket, limit_units) select
   created_at timestamptz not null default now(),
   constraint billing_usage_periods_one_owner check ((student_id is not null) <> (coach_id is not null)),
   constraint billing_usage_periods_period check (period_end > period_start),
-  constraint billing_usage_periods_source check ((source = $q$trial$q$ and trial_id is not null) or (source = $q$monthly$q$ and trial_id is null)
+  constraint billing_usage_periods_source check ((source = $q$trial$q$ and trial_id is not null) or (source = $q$monthly$q$ and trial_id is null))
 );
 
  create unique index billing_usage_periods_student_cycle on billing_usage_periods (student_id, period_start, source) where student_id is not null;
@@ -278,9 +278,6 @@ alter table billing_coupon_campaigns
 
 
 alter table billing_coupons add column starts_at timestamptz;
-
-
-alter table billing_coupons add column used_count integer not null default 0;
 
 
 alter table billing_coupons

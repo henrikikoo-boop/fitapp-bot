@@ -3,6 +3,11 @@
 **Data da revisão:** 02/08/2026  
 **Escopo:** código TypeScript, migrações SQL, scripts de configuração e documentação existente. Também foi consultado o Supabase online.
 
+> **Atualização pós-ativação:** as conclusões de divergência abaixo registram o
+> estado antes da ativação. Depois da revisão, as migrações 0004–0007 e as
+> pontes 0010–0013 foram aplicadas no Supabase, o catálogo Stripe foi alinhado
+> e as RPCs de quota foram validadas com smoke tests transacionais.
+
 ## Resumo executivo
 
 Há duas camadas de billing coexistindo:
@@ -162,4 +167,4 @@ Rotacionar credenciais que já circularam no histórico local e manter os artefa
 - [ ] Agenda e relatórios marcados como implementados ou removidos da oferta;
 - [ ] Secrets, MFA, webhook e runbook de rollback revisados.
 
-**Conclusão:** a fundação de planos, entitlements, quotas e proteção de provedores está implementada no repositório, mas a cobrança que existe online continua sendo a camada legada. O produto não deve anunciar os seis planos novos nem prometer seus limites até que banco, catálogo Stripe e checkout estejam alinhados.
+**Conclusão atual:** a fundação de planos, entitlements, quotas, proteção de provedores, catálogo de produtos e preços Stripe está online. O smoke test confirmou reservas `student_full`, `professional_growth` por proprietário e quota por aluno ativo, com execução permitida apenas para `service_role`. Permanecem como evolução comercial o checkout profissional, Connected Accounts, ledger de comissão/reembolso/chargeback, trials completos, cupons end-to-end, Agenda e relatórios avançados.
