@@ -8,7 +8,7 @@ import { WeightChart } from '@/components/WeightChart';
 import { PlanEditor } from '@/components/PlanEditor';
 import {
   api, formatDate,
-  type Anamnesis, type Checkin, type Measurement, type Plan, type Progress, type Student,
+  type Anamnesis, type Checkin, type Measurement, type Plan, type Progress, type SkinfoldAssessment, type Student,
 } from '@/lib/api';
 
 interface Detail {
@@ -17,6 +17,7 @@ interface Detail {
   plans: Plan[];
   checkins: Checkin[];
   measurements: Measurement[];
+  skinfolds: SkinfoldAssessment[];
   progress: Progress;
 }
 
@@ -64,7 +65,7 @@ export default function StudentDetailPage() {
     );
   }
 
-  const { student, anamnesis, plans, checkins, measurements, progress } = data;
+  const { student, anamnesis, plans, checkins, measurements, skinfolds, progress } = data;
 
   const weightPoints = [
     ...measurements
@@ -214,6 +215,11 @@ export default function StudentDetailPage() {
           </div>
         )}
       </div>
+
+      <div className="grid grid-2" style={{ marginTop: 18 }}>
+        <MeasurementsCard measurements={measurements} />
+        <SkinfoldCard assessments={skinfolds} />
+      </div>
     </Shell>
   );
 }
@@ -224,6 +230,99 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
       <div className="stat-label">{label}</div>
       <div className="stat-value">{value}</div>
       {hint && <div className="stat-hint">{hint}</div>}
+    </div>
+  );
+}
+
+function MeasurementsCard({ measurements }: { measurements: Measurement[] }) {
+  const latest = measurements[0];
+  const items = latest
+    ? [
+        ['Cintura', latest.waist_cm, 'cm'],
+        ['Quadril', latest.hip_cm, 'cm'],
+        ['Peito', latest.chest_cm, 'cm'],
+        ['Braço esquerdo relaxado', latest.arm_left_relaxed_cm, 'cm'],
+        ['Braço direito relaxado', latest.arm_right_relaxed_cm, 'cm'],
+        ['Braço esquerdo contraído', latest.arm_left_contracted_cm, 'cm'],
+        ['Braço direito contraído', latest.arm_right_contracted_cm, 'cm'],
+        ['Quadríceps esquerdo', latest.thigh_left_cm, 'cm'],
+        ['Quadríceps direito', latest.thigh_right_cm, 'cm'],
+        ['Antebraço esquerdo', latest.forearm_left_cm, 'cm'],
+        ['Antebraço direito', latest.forearm_right_cm, 'cm'],
+        ['Braço legado', latest.arm_cm, 'cm'],
+        ['Coxa legada', latest.thigh_cm, 'cm'],
+        ['Panturrilha esquerda', latest.calf_left_cm, 'cm'],
+        ['Panturrilha direita', latest.calf_right_cm, 'cm'],
+      ] as const
+    : [];
+
+  return (
+    <div className="card">
+      <h2>Medidas corporais</h2>
+      {!latest ? (
+        <div className="empty small">Nenhuma medida registrada.</div>
+      ) : (
+        <>
+          <div className="small muted" style={{ marginBottom: 10 }}>
+            Última coleta: {formatDate(latest.measured_at)}
+          </div>
+          <dl style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '6px 16px', margin: 0 }}>
+            {items.map(([label, value, unit]) => (
+              <div key={label} style={{ display: 'contents' }}>
+                <dt className="muted small">{label}</dt>
+                <dd style={{ margin: 0 }}>
+                  {value !== null ? `${value} ${unit}` : '—'}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+    </div>
+  );
+}
+
+function SkinfoldCard({ assessments }: { assessments: SkinfoldAssessment[] }) {
+  const latest = assessments[0];
+  const items = latest
+    ? [
+        ['Peitoral', latest.chest_mm],
+        ['Axilar média', latest.midaxillary_mm],
+        ['Tríceps', latest.triceps_mm],
+        ['Subescapular', latest.subscapular_mm],
+        ['Abdominal', latest.abdominal_mm],
+        ['Supra-ilíaca', latest.suprailiac_mm],
+        ['Quadríceps (coxa)', latest.thigh_mm],
+      ] as const
+    : [];
+
+  return (
+    <div className="card">
+      <h2>Dobras cutâneas — Pollock 7</h2>
+      {!latest ? (
+        <div className="empty small">Nenhuma avaliação registrada.</div>
+      ) : (
+        <>
+          <div className="small muted" style={{ marginBottom: 10 }}>
+            Última coleta: {formatDate(latest.measured_at)} · soma: {latest.sum7_mm} mm
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            <strong>
+              {latest.estimated_body_fat_pct !== null
+                ? `${latest.estimated_body_fat_pct}% de gordura estimada`
+                : 'Percentual não calculado'}
+            </strong>
+          </div>
+          <dl style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '6px 16px', margin: 0 }}>
+            {items.map(([label, value]) => (
+              <div key={label} style={{ display: 'contents' }}>
+                <dt className="muted small">{label}</dt>
+                <dd style={{ margin: 0 }}>{value} mm</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
     </div>
   );
 }

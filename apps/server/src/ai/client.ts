@@ -31,7 +31,7 @@ const REQUEST_TIMEOUT_MS = 60_000;
 
 export async function chatCompletion(
   messages: ChatMessage[],
-  opts: { model?: string; temperature?: number; jsonMode?: boolean; maxTokens?: number } = {},
+  opts: { model?: string; temperature?: number; jsonMode?: boolean; maxTokens?: number; operationId?: string } = {},
 ): Promise<CompletionResult> {
   if (!config.OPENROUTER_API_KEY) {
     throw new AiUnavailableError('IA não configurada (OPENROUTER_API_KEY ausente).');
@@ -53,7 +53,8 @@ export async function chatCompletion(
         'Content-Type': 'application/json',
         // OpenRouter usa estes dois para atribuição de tráfego.
         'HTTP-Referer': config.PUBLIC_URL,
-        'X-Title': 'FitApp BR',
+        'X-Title': 'Cadia',
+        ...(opts.operationId ? { 'X-Request-ID': opts.operationId } : {}),
       },
       body: JSON.stringify({
         model,
@@ -73,8 +74,7 @@ export async function chatCompletion(
   clearTimeout(timeout);
 
   if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    logger.error({ status: response.status, body: body.slice(0, 500) }, 'openrouter falhou');
+    logger.error({ status: response.status }, 'openrouter falhou');
     throw new AiUnavailableError(
       response.status === 429
         ? 'A IA está sobrecarregada no momento. Tente de novo em alguns minutos.'
@@ -176,8 +176,8 @@ export async function isWithinDailyBudget(): Promise<boolean> {
     .gte('created_at', since);
 
   if (error) {
-    logger.warn({ err: error }, 'não consegui apurar o gasto de IA; liberando por segurança');
-    return true;
+    logger.warn({ code: (error as { code?: string }).code }, "não consegui apurar o gasto de IA; bloqueando nova chamada");
+    return false;
   }
 
   const spentMicros = (data ?? []).reduce(

@@ -6,6 +6,8 @@ import {
   ageFromBirthDate, macroTargets, totalDailyEnergyExpenditure, type MacroTargets,
 } from '../domain/nutrition.js';
 import { DomainError } from '../lib/errors.js';
+import { resolveOperationId } from './operation-id.js';
+import { withProviderReservation } from '../billing/ai-gate.js';
 import { logger } from '../lib/logger.js';
 import { createPlan } from '../repos/plans.js';
 import {
@@ -67,19 +69,21 @@ async function preflight(student: Student, anamnesis: Anamnesis | null) {
 export async function generateDietPlan(
   student: Student,
   anamnesis: Anamnesis | null,
+  opts: { operationId?: string } = {},
 ): Promise<GeneratedPlanResult> {
   const verdict = await preflight(student, anamnesis);
   const am = anamnesis!;
   const targets = requireTargets(student, am);
 
   const userPrompt = buildDietPrompt(student, am, targets, verdict.cautions);
-  const result = await chatCompletion(
+  const operationId = resolveOperationId(opts.operationId);
+  const result = await withProviderReservation({ studentId: student.id, capability: 'ai_generation', quotaKey: 'diets', units: 1, operationId }, () => chatCompletion(
     [
       { role: 'system', content: DIET_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt },
     ],
-    { jsonMode: true, temperature: 0.4 },
-  );
+    { jsonMode: true, temperature: 0.4, operationId },
+  ));
 
   const parsed = parseJsonResponse<{ title?: string; meals?: DietMeal[]; notes?: string }>(
     result.text,
@@ -125,18 +129,20 @@ export async function generateDietPlan(
 export async function generateWorkoutPlan(
   student: Student,
   anamnesis: Anamnesis | null,
+  opts: { operationId?: string } = {},
 ): Promise<GeneratedPlanResult> {
   const verdict = await preflight(student, anamnesis);
   const am = anamnesis!;
 
   const userPrompt = buildWorkoutPrompt(student, am, verdict.cautions);
-  const result = await chatCompletion(
+  const operationId = resolveOperationId(opts.operationId);
+  const result = await withProviderReservation({ studentId: student.id, capability: 'ai_generation', quotaKey: 'workouts', units: 1, operationId }, () => chatCompletion(
     [
       { role: 'system', content: WORKOUT_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt },
     ],
-    { jsonMode: true, temperature: 0.4 },
-  );
+    { jsonMode: true, temperature: 0.4, operationId },
+  ));
 
   const parsed = parseJsonResponse<{ title?: string; sessions?: WorkoutSession[]; notes?: string }>(
     result.text,
@@ -180,7 +186,7 @@ export async function generateWorkoutPlan(
  */
 export async function generateProgressSummary(
   facts: SummaryFacts,
-  opts: { studentId?: string; coachId?: string } = {},
+  opts: { studentId: string; coachId?: string; operationId?: string },
 ): Promise<string> {
   if (facts.checkinCount < 3) {
     throw new DomainError(
@@ -192,13 +198,14 @@ export async function generateProgressSummary(
   }
 
   const userPrompt = buildSummaryPrompt(facts);
-  const result = await chatCompletion(
+  const operationId = resolveOperationId(opts.operationId);
+  const result = await withProviderReservation({ studentId: opts.studentId, coachId: opts.coachId, capability: 'ai_generation', quotaKey: opts.coachId ? 'generations_per_active_student' : 'interactions', units: 1, operationId }, () => chatCompletion(
     [
       { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt },
     ],
-    { temperature: 0.5, maxTokens: 700 },
-  );
+    { temperature: 0.5, maxTokens: 700, operationId },
+  ));
 
   await logGeneration({
     studentId: opts.studentId ?? null,

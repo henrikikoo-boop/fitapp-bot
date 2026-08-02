@@ -1,4 +1,4 @@
-# FitApp BR
+# Cadia
 
 Bot multifuncional para **Telegram e WhatsApp** com painel web, feito para
 coaches — nutricionistas, personal trainers e profissionais de acompanhamento.

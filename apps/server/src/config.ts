@@ -7,6 +7,7 @@ const VAULT_SECRET_MAP: Record<string, string> = {
   TELEGRAM_WEBHOOK_SECRET: "telegram_webhook_secret",
   OPENROUTER_API_KEY: "openrouter_api_key",
   STRIPE_SECRET_KEY: "stripe_secret_key",
+  WHISPER_API_TOKEN: "whisper_api_token",
   STRIPE_WEBHOOK_SECRET: "stripe_webhook_secret",
 };
 
@@ -23,7 +24,7 @@ export async function loadVaultSecrets(): Promise<void> {
     const val = await getSecret(vaultName);
     if (val) {
       process.env[envName] = val;
-      console.log(`✓ Loaded ${envName} from Vault`);
+      // Secret names and values are intentionally not logged.
     }
   }
 }
@@ -45,6 +46,14 @@ const schema = z.object({
   OPENROUTER_API_KEY: z.string().optional(),
   OPENROUTER_BASE_URL: z.string().url().default("https://openrouter.ai/api/v1"),
   AI_MODEL: z.string().default("tencent/hy3-preview"),
+  WHISPER_API_ENDPOINT: z.string().url().optional(),
+  WHISPER_MODEL: z.string().optional(),
+  WHISPER_API_TOKEN: z.string().optional(),
+  WHISPER_TIMEOUT_MS: z.coerce.number().int().positive().default(60000),
+  WHISPER_MAX_DURATION_SECONDS: z.coerce.number().int().positive().default(900),
+  WHISPER_MAX_BYTES: z.coerce.number().int().positive().default(10 * 1024 * 1024),
+  WHISPER_ALLOWED_MIME_TYPES: z.string().default('audio/ogg,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/webm'),
+
   AI_DAILY_BUDGET_CENTS: z.coerce.number().int().min(0).default(500),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
@@ -79,4 +88,19 @@ export const features = {
   whatsapp: Boolean(config.WHATSAPP_PHONE_NUMBER_ID && config.WHATSAPP_ACCESS_TOKEN && config.WHATSAPP_VERIFY_TOKEN),
   ai: Boolean(config.OPENROUTER_API_KEY) && config.AI_DAILY_BUDGET_CENTS > 0,
   stripe: Boolean(config.STRIPE_SECRET_KEY && config.STRIPE_WEBHOOK_SECRET),
-} as const;
+};
+
+/**
+ * O Vault é carregado depois dos imports do entrypoint. Invalida o parse que
+ * pode ter ocorrido durante a inicialização dos módulos e recalcula os gates
+ * usados pelo servidor para registrar os webhooks.
+ */
+export function refreshFeatures(): void {
+  _config = null;
+  features.telegram = Boolean(config.TELEGRAM_BOT_TOKEN && config.TELEGRAM_WEBHOOK_SECRET);
+  features.whatsapp = Boolean(
+    config.WHATSAPP_PHONE_NUMBER_ID && config.WHATSAPP_ACCESS_TOKEN && config.WHATSAPP_VERIFY_TOKEN,
+  );
+  features.ai = Boolean(config.OPENROUTER_API_KEY) && config.AI_DAILY_BUDGET_CENTS > 0;
+  features.stripe = Boolean(config.STRIPE_SECRET_KEY && config.STRIPE_WEBHOOK_SECRET);
+}

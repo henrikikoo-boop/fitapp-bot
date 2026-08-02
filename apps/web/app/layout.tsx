@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'FitApp — Painel do Coach',
+  title: 'Cadia — Painel do Coach',
   description: 'Acompanhamento de alunos, prescrições e gestão financeira.',
 };
 

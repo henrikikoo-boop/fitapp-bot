@@ -207,7 +207,7 @@ if (!process.env.STRIPE_SECRET_KEY) {
         const created = await stripe.webhookEndpoints.create({
           url,
           enabled_events: events,
-          description: 'FitApp BR',
+          description: 'Cadia',
         });
         ok(`webhook criado em ${url}`);
         console.log(`\n    \x1b[1mCole no .env:\x1b[0m  STRIPE_WEBHOOK_SECRET=${created.secret}\n`);

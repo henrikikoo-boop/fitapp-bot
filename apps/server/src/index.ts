@@ -1,4 +1,4 @@
-import { config, features, loadVaultSecrets } from './config.js';
+import { config, features, loadVaultSecrets, refreshFeatures } from './config.js';
 import { logger } from './lib/logger.js';
 import { buildServer } from './server.js';
 import { registerTelegramWebhook } from './messaging/telegram.js';
@@ -6,6 +6,7 @@ import { startScheduler, stopScheduler } from './jobs/scheduler.js';
 
 async function main(): Promise<void> {
   await loadVaultSecrets();
+  refreshFeatures();
   const app = await buildServer();
 
   await app.listen({ port: config.PORT, host: '0.0.0.0' });

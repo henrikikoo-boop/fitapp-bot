@@ -1,6 +1,7 @@
 import { features } from '../config.js';
 import { AI_DISCLAIMER, AI_DISCLAIMER_SHORT, evaluateAiEligibility } from '../domain/guardrails.js';
 import { formatDietPlan, formatProgress, formatWorkoutPlan } from '../domain/format.js';
+import { ageAtDate } from '../domain/skinfolds.js';
 import { DomainError, ForbiddenError, toUserMessage } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import type { InboundMessage, OutboundMessage } from '../messaging/types.js';
@@ -12,7 +13,8 @@ import {
   touchStudentSeen, updateStudent, type StudentContext,
 } from '../repos/students.js';
 import {
-  computeProgress, listCheckins, listMeasurements, recordMeasurement,
+  computeProgress, listCheckins, listMeasurements,
+  recordMeasurement, recordSkinfoldAssessment,
   todayInTimezone, upsertCheckin,
 } from '../repos/tracking.js';
 import { generateDietPlan, generateProgressSummary, generateWorkoutPlan } from '../ai/generate.js';
@@ -27,6 +29,7 @@ import {
 import { scheduleNextCheckinReminder } from '../jobs/scheduler.js';
 import { attachPhotoToToday, deleteAllPhotos, storeProgressPhoto } from '../repos/media.js';
 
+const PRODUCT_DISPLAY_NAME = 'Cadia';
 /**
  * Roteador do bot. Recebe uma mensagem já normalizada e devolve as respostas.
  *
@@ -68,7 +71,7 @@ export async function handleMessage(msg: InboundMessage): Promise<OutboundMessag
   });
 
   try {
-    return await route(ctx, msg, input);
+    return await route(ctx, msg, input, msg.providerMessageId ? msg.channel + ':' + msg.externalId + ':' + msg.providerMessageId : undefined);
   } catch (err) {
     if (!(err instanceof DomainError) && !(err instanceof ForbiddenError)) {
       logger.error({ err, studentId: ctx.student.id }, 'falha ao tratar mensagem');
@@ -81,6 +84,7 @@ async function route(
   ctx: StudentContext,
   msg: InboundMessage,
   input: string,
+  operationId?: string,
 ): Promise<OutboundMessage[]> {
   const lower = input.toLowerCase();
 
@@ -122,11 +126,19 @@ async function route(
 
     case lower === '/peso' || input === 'menu:weight':
       await setState(msg.channel, msg.externalId, 'measure.weight', {});
-      return [{ text: 'Qual seu peso hoje, em quilos? (ex: 74,5)', parseMode: 'plain' }];
+      return [measurePrompt(MEASURE_SEQUENCE[0]!)];
 
     case lower === '/medidas' || input === 'menu:measures':
-      await setState(msg.channel, msg.externalId, 'measure.waist', {});
-      return [{ text: 'Vamos às medidas. Cintura em cm? (ou *pular*)', parseMode: 'markdown' }];
+      return [measurementChoice()];
+
+    case input === 'measure:anthropometric':
+      return startAnthropometric(ctx, msg);
+
+    case input === 'measure:skinfolds':
+      return startSkinfolds(ctx, msg);
+
+    case input.startsWith('measure:skinfolds:'):
+      return startSkinfolds(ctx, msg, input.slice('measure:skinfolds:'.length));
 
     case lower === '/checkin' || input === 'menu:checkin':
       return startCheckin(ctx, msg);
@@ -141,13 +153,13 @@ async function route(
       return showProgress(ctx);
 
     case lower === '/resumo' || input === 'menu:summary':
-      return aiSummary(ctx);
+      return aiSummary(ctx, operationId);
 
     case input === 'ai:diet':
-      return generateAiPlan(ctx, 'diet');
+      return generateAiPlan(ctx, 'diet', operationId);
 
     case input === 'ai:workout':
-      return generateAiPlan(ctx, 'workout');
+      return generateAiPlan(ctx, 'workout', operationId);
 
     case input.startsWith('plan:accept:'):
       return acceptAiPlan(ctx, input.slice('plan:accept:'.length));
@@ -393,9 +405,9 @@ async function handleCoachMessage(
   return [
     {
       text: [
-        `Olá, ${coach.full_name}!`,
+        `*${PRODUCT_DISPLAY_NAME}* — olá, ${coach.full_name}!`,
         '',
-        '*Comandos*',
+        '*' + PRODUCT_DISPLAY_NAME + ' — comandos*',
         '/alunos — quem precisa de atenção',
         '/pendentes — rascunhos de IA para revisar',
         '',
@@ -689,7 +701,7 @@ function welcome(): OutboundMessage[] {
   return [
     {
       text: [
-        '👋 Olá! Sou seu assistente de acompanhamento.',
+        '👋 Olá! Sou o assistente da Cadia.',
         '',
         'Comigo você registra peso e medidas, faz check-in do dia e consulta',
         'sua dieta e seu treino — tudo por aqui mesmo.',
@@ -725,12 +737,12 @@ function mainMenu(ctx: StudentContext): OutboundMessage {
     ? `Você é acompanhado por *${ctx.coach?.full_name ?? 'seu professor'}*.`
     : 'O que você quer fazer?';
 
-  return { text: `${header}\n\nEscolha uma opção:`, parseMode: 'markdown', buttons };
+  return { text: `*${PRODUCT_DISPLAY_NAME}* — ${header}\n\nEscolha uma opção:`, parseMode: 'markdown', buttons };
 }
 
 function helpText(ctx: StudentContext): OutboundMessage {
   const lines = [
-    '*Comandos*',
+    '*' + PRODUCT_DISPLAY_NAME + ' — comandos*',
     '/menu — abre o menu',
     '/checkin — check-in do dia',
     '/peso — registrar peso',
@@ -929,6 +941,9 @@ async function continueFlow(
   if (step.startsWith('checkin.')) {
     return continueCheckin(ctx, msg, input, step.slice('checkin.'.length), draft);
   }
+  if (step.startsWith('skinfold.')) {
+    return continueSkinfold(ctx, msg, input, step.slice('skinfold.'.length), draft);
+  }
 
   await clearState(msg.channel, msg.externalId);
   return [mainMenu(ctx)];
@@ -937,12 +952,71 @@ async function continueFlow(
 /** Ordem das perguntas de medida; cada uma é opcional via "pular". */
 const MEASURE_SEQUENCE = [
   { key: 'weight', label: 'peso', unit: 'kg', column: 'weightKg', min: 25, max: 400 },
+  { key: 'chest', label: 'peito', unit: 'cm', column: 'chestCm', min: 30, max: 250 },
   { key: 'waist', label: 'cintura', unit: 'cm', column: 'waistCm', min: 30, max: 250 },
   { key: 'hip', label: 'quadril', unit: 'cm', column: 'hipCm', min: 30, max: 250 },
-  { key: 'chest', label: 'peito', unit: 'cm', column: 'chestCm', min: 30, max: 250 },
-  { key: 'arm', label: 'braço', unit: 'cm', column: 'armCm', min: 10, max: 100 },
-  { key: 'thigh', label: 'coxa', unit: 'cm', column: 'thighCm', min: 20, max: 150 },
+  { key: 'arm_left_relaxed', label: 'braço esquerdo relaxado', unit: 'cm', column: 'armLeftRelaxedCm', min: 10, max: 100 },
+  { key: 'arm_left_contracted', label: 'braço esquerdo contraído', unit: 'cm', column: 'armLeftContractedCm', min: 10, max: 100 },
+  { key: 'arm_right_relaxed', label: 'braço direito relaxado', unit: 'cm', column: 'armRightRelaxedCm', min: 10, max: 100 },
+  { key: 'arm_right_contracted', label: 'braço direito contraído', unit: 'cm', column: 'armRightContractedCm', min: 10, max: 100 },
+  { key: 'forearm_left', label: 'antebraço esquerdo', unit: 'cm', column: 'forearmLeftCm', min: 10, max: 100 },
+  { key: 'forearm_right', label: 'antebraço direito', unit: 'cm', column: 'forearmRightCm', min: 10, max: 100 },
+  { key: 'thigh_left', label: 'quadríceps esquerdo', unit: 'cm', column: 'thighLeftCm', min: 20, max: 150 },
+  { key: 'thigh_right', label: 'quadríceps direito', unit: 'cm', column: 'thighRightCm', min: 20, max: 150 },
+  { key: 'calf_left', label: 'panturrilha esquerda', unit: 'cm', column: 'calfLeftCm', min: 20, max: 100 },
+  { key: 'calf_right', label: 'panturrilha direita', unit: 'cm', column: 'calfRightCm', min: 20, max: 100 },
 ] as const;
+
+const SKINFOLD_SEQUENCE = [
+  { key: 'chest', label: 'peitoral', column: 'chestMm' },
+  { key: 'midaxillary', label: 'axilar média', column: 'midaxillaryMm' },
+  { key: 'triceps', label: 'tríceps', column: 'tricepsMm' },
+  { key: 'subscapular', label: 'subescapular', column: 'subscapularMm' },
+  { key: 'abdominal', label: 'abdominal', column: 'abdominalMm' },
+  { key: 'suprailiac', label: 'supra-ilíaca', column: 'suprailiacMm' },
+  { key: 'thigh', label: 'quadríceps (site da coxa)', column: 'thighMm' },
+] as const;
+
+function measurementChoice(): OutboundMessage {
+  return {
+    text: 'O que você quer registrar?',
+    parseMode: 'plain',
+    buttons: [
+      { label: '📏 Medidas antropométricas', data: 'measure:anthropometric' },
+      { label: '📐 Dobras subcutâneas (Pollock 7)', data: 'measure:skinfolds' },
+    ],
+  };
+}
+
+async function startAnthropometric(
+  _ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  const first = MEASURE_SEQUENCE[1]!;
+  await setState(msg.channel, msg.externalId, `measure.${first.key}`, { onlyWeight: false });
+  return [
+    {
+      text: '📏 *Medidas antropométricas*\n\nVamos registrar em centímetros. Cada item pode ser pulado.',
+      parseMode: 'markdown',
+    },
+    measurePrompt(first),
+  ];
+}
+
+function measurePrompt(step: (typeof MEASURE_SEQUENCE)[number]): OutboundMessage {
+  return {
+    text: `Informe ${step.label} em ${step.unit}:`,
+    parseMode: 'plain',
+    buttons: [{ label: 'Pular', data: 'measure:skip' }],
+  };
+}
+
+function parseStrictMeasurementNumber(input: string): number | null {
+  const normalized = input.trim().replace(',', '.');
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) return null;
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : null;
+}
 
 async function continueMeasure(
   ctx: StudentContext,
@@ -959,15 +1033,16 @@ async function continueMeasure(
 
   const current = MEASURE_SEQUENCE[index]!;
   const values = (draft.values ?? {}) as Record<string, number>;
-  const skipped = ['pular', 'skip', '-', 'nao', 'não'].includes(input.trim().toLowerCase());
+  const skipped = input === 'measure:skip' || ['pular', 'skip', '-', 'nao', 'não'].includes(input.trim().toLowerCase());
 
   if (!skipped) {
-    const n = Number(input.trim().replace(',', '.').replace(/[^\d.]/g, ''));
-    if (!Number.isFinite(n) || n < current.min || n > current.max) {
+    const n = parseStrictMeasurementNumber(input);
+    if (n === null || n < current.min || n > current.max) {
       return [
         {
           text: `Preciso de um número entre ${current.min} e ${current.max} para ${current.label}, ou *pular*.`,
           parseMode: 'markdown',
+          buttons: [{ label: 'Pular', data: 'measure:skip' }],
         },
       ];
     }
@@ -980,9 +1055,7 @@ async function continueMeasure(
 
   if (next) {
     await setState(msg.channel, msg.externalId, `measure.${next.key}`, { values, onlyWeight: false });
-    return [
-      { text: `E ${next.label} em ${next.unit}? (ou *pular*)`, parseMode: 'markdown' },
-    ];
+    return [measurePrompt(next)];
   }
 
   await clearState(msg.channel, msg.externalId);
@@ -991,7 +1064,7 @@ async function continueMeasure(
     return [{ text: 'Não registrei nada dessa vez.', parseMode: 'plain' }, mainMenu(ctx)];
   }
 
-  await recordMeasurement({ studentId: ctx.student.id, ...values });
+  const measurement = await recordMeasurement({ studentId: ctx.student.id, ...values });
 
   const summary = Object.entries(values)
     .map(([col, v]) => {
@@ -1003,6 +1076,115 @@ async function continueMeasure(
   return [
     { text: `✅ Registrado — ${summary}`, parseMode: 'plain' },
     ...(await weightFeedback(ctx)),
+    {
+      text: 'Também quer registrar as 7 dobras cutâneas de Pollock?',
+      parseMode: 'plain',
+      buttons: [{ label: '📐 Registrar Pollock 7', data: `measure:skinfolds:${measurement.id}` }],
+    },
+  ];
+}
+
+async function startSkinfolds(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  measurementId?: string,
+): Promise<OutboundMessage[]> {
+  const first = SKINFOLD_SEQUENCE[0]!;
+  await setState(msg.channel, msg.externalId, `skinfold.${first.key}`, {
+    values: {},
+    measurementId: measurementId ?? null,
+  });
+
+  return [
+    {
+      text: [
+        '📐 *Pollock 7*',
+        '',
+        'Registre cada dobra em milímetros, usando o adipômetro. ' +
+          'A avaliação é opcional e o percentual só é calculado quando sexo e idade estão disponíveis.',
+      ].join('\n'),
+      parseMode: 'markdown',
+    },
+    askSkinfold(first.key),
+  ];
+}
+
+function askSkinfold(stepKey: string): OutboundMessage {
+  const step = SKINFOLD_SEQUENCE.find((item) => item.key === stepKey)!;
+  return {
+    text: `${step.label}: quantos milímetros?`,
+    parseMode: 'plain',
+    buttons: [{ label: 'Pular', data: 'measure:skip' }],
+  };
+}
+
+async function continueSkinfold(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  if (input === 'measure:skip' || ['pular', 'skip'].includes(input.trim().toLowerCase())) {
+    await clearState(msg.channel, msg.externalId);
+    return [
+      { text: 'Avaliação Pollock 7 pulada. Nenhuma dobra foi salva.', parseMode: 'plain' },
+      mainMenu(ctx),
+    ];
+  }
+
+  const index = SKINFOLD_SEQUENCE.findIndex((item) => item.key === stepKey);
+  if (index === -1) {
+    await clearState(msg.channel, msg.externalId);
+    return [mainMenu(ctx)];
+  }
+
+  const current = SKINFOLD_SEQUENCE[index]!;
+  const values = (draft.values ?? {}) as Record<string, number>;
+  const n = parseStrictMeasurementNumber(input);
+  if (n === null || n < 1 || n > 100) {
+    return [
+      {
+        text: 'Informe somente um número entre 1 e 100 mm.',
+        parseMode: 'plain',
+        buttons: [{ label: 'Pular', data: 'measure:skip' }],
+      },
+    ];
+  }
+  values[current.column] = Number(n.toFixed(1));
+
+  const next = SKINFOLD_SEQUENCE[index + 1];
+  if (next) {
+    await setState(msg.channel, msg.externalId, `skinfold.${next.key}`, {
+      values,
+      measurementId: draft.measurementId ?? null,
+    });
+    return [askSkinfold(next.key)];
+  }
+
+  await clearState(msg.channel, msg.externalId);
+
+  const assessment = await recordSkinfoldAssessment({
+    studentId: ctx.student.id,
+    measurementId: typeof draft.measurementId === 'string' ? draft.measurementId : null,
+    chestMm: values.chestMm!,
+    midaxillaryMm: values.midaxillaryMm!,
+    tricepsMm: values.tricepsMm!,
+    subscapularMm: values.subscapularMm!,
+    abdominalMm: values.abdominalMm!,
+    suprailiacMm: values.suprailiacMm!,
+    thighMm: values.thighMm!,
+    ageYears: ageAtDate(ctx.student.birth_date),
+    sex: ctx.student.sex,
+  });
+
+  const result = assessment.estimated_body_fat_pct !== null
+    ? ` Percentual estimado de gordura: ${assessment.estimated_body_fat_pct}%.`
+    : ' Percentual não calculado: faltam sexo feminino/masculino ou idade válida.';
+
+  return [
+    { text: `✅ Dobras Pollock 7 registradas.${result}`, parseMode: 'plain' },
+    mainMenu(ctx),
   ];
 }
 
@@ -1164,6 +1346,7 @@ async function continueCheckin(
 async function showPlan(
   ctx: StudentContext,
   kind: 'diet' | 'workout',
+  operationId?: string,
 ): Promise<OutboundMessage[]> {
   const plan = await getActivePlan(ctx.student.id, kind);
   const label = kind === 'diet' ? 'dieta' : 'treino';
@@ -1213,6 +1396,7 @@ async function showPlan(
 async function generateAiPlan(
   ctx: StudentContext,
   kind: 'diet' | 'workout',
+  operationId?: string,
 ): Promise<OutboundMessage[]> {
   if (ctx.student.profile === 'coached') {
     throw new ForbiddenError(
@@ -1238,8 +1422,8 @@ async function generateAiPlan(
 
   const result =
     kind === 'diet'
-      ? await generateDietPlan(ctx.student, anamnesis)
-      : await generateWorkoutPlan(ctx.student, anamnesis);
+      ? await generateDietPlan(ctx.student, anamnesis, { operationId })
+      : await generateWorkoutPlan(ctx.student, anamnesis, { operationId });
 
   const body =
     kind === 'diet' ? formatDietPlan(result.plan) : formatWorkoutPlan(result.plan);
@@ -1340,7 +1524,7 @@ async function showProgress(ctx: StudentContext): Promise<OutboundMessage[]> {
   return messages;
 }
 
-async function aiSummary(ctx: StudentContext): Promise<OutboundMessage[]> {
+async function aiSummary(ctx: StudentContext, operationId?: string): Promise<OutboundMessage[]> {
   if (!features.ai) throw new DomainError('O resumo por IA está indisponível no momento.');
 
   const periodDays = 30;
@@ -1357,7 +1541,7 @@ async function aiSummary(ctx: StudentContext): Promise<OutboundMessage[]> {
       ...stats,
       recentNotes: checkins.map((c) => c.notes).filter((n): n is string => Boolean(n)),
     },
-    { studentId: ctx.student.id },
+    { studentId: ctx.student.id, operationId },
   );
 
   return [{ text: `${summary}\n\n${AI_DISCLAIMER_SHORT}`, parseMode: 'plain' }];

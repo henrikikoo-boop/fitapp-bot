@@ -8,7 +8,9 @@ import { generateProgressSummary } from '../ai/generate.js';
 import { activatePlan, archivePlan, createPlan, listPlans, updatePlanContent } from '../repos/plans.js';
 import { getLatestAnamnesis, listStudentsOfCoach } from '../repos/students.js';
 import { createInvite, listOpenInvites } from '../repos/invites.js';
-import { computeProgress, listCheckins, listMeasurements } from '../repos/tracking.js';
+import {
+  computeProgress, listCheckins, listMeasurements, listSkinfoldAssessments,
+} from '../repos/tracking.js';
 import { assertOwnsStudent, requireCoach, type AuthenticatedRequest } from './auth.js';
 import { telegramAdapter } from '../messaging/telegram.js';
 import { whatsappAdapter } from '../messaging/whatsapp.js';
@@ -79,12 +81,13 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
           throw new ForbiddenError('Aluno não encontrado.');
         }
 
-        const [student, anamnesis, plans, checkins, measurements] = await Promise.all([
+        const [student, anamnesis, plans, checkins, measurements, skinfolds] = await Promise.all([
           db.from('students').select('*').eq('id', studentId).single().then(unwrap<Student>),
           getLatestAnamnesis(studentId),
           listPlans(studentId),
           listCheckins(studentId, 90),
           listMeasurements(studentId, 200),
+          listSkinfoldAssessments(studentId, 50),
         ]);
 
         return {
@@ -93,6 +96,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
           plans,
           checkins,
           measurements,
+          skinfolds,
           progress: computeProgress(checkins, measurements, 30),
         };
       } catch (err) {
@@ -221,7 +225,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
             ...stats,
             recentNotes: checkins.map((c) => c.notes).filter((n): n is string => Boolean(n)),
           },
-          { studentId, coachId: request.coach!.id },
+          { studentId, coachId: request.coach!.id, operationId: String(request.headers['x-request-id'] ?? request.id) },
         );
 
         return { summary, stats };

@@ -1,0 +1,22 @@
+export type BillingRole = `student` | `professional`;
+export type PlanCode = `student_starter` | `student_full` | `student_pro` | `professional_starter` | `professional_growth` | `professional_top`;
+export type QuotaKey = `whisper_minutes` | `workouts` | `diets` | `interactions` | `generations_per_active_student`;
+export type QuotaBucket = `monthly` | `trial`;
+export type Capability = `published_professional_content` | `ai_generation` | `whisper` | `student_interactions` | `pro_benefit_price`;
+export interface QuotaLimit { readonly key: QuotaKey; readonly units: number; readonly unit: `minute` | `workout` | `diet` | `interaction` | `generation`; readonly scope: `owner` | `active_student`; }
+export interface PlanDefinition { readonly code: PlanCode; readonly audience: BillingRole; readonly name: string; readonly priceCents: number; readonly trialEligible: boolean; readonly trialDays: 0 | 7; readonly capabilities: readonly Capability[]; readonly monthlyQuotas: Readonly<Partial<Record<QuotaKey, number>>>; readonly proLinkPriceCents?: number; }
+export const QUOTA_DEFINITIONS: Readonly<Record<QuotaKey, Omit<QuotaLimit, `units` | `key`>>> = { whisper_minutes: { unit: `minute`, scope: `owner` }, workouts: { unit: `workout`, scope: `owner` }, diets: { unit: `diet`, scope: `owner` }, interactions: { unit: `interaction`, scope: `owner` }, generations_per_active_student: { unit: `generation`, scope: `active_student` } };
+const zero = { whisper_minutes: 0, workouts: 0, diets: 0, interactions: 0, generations_per_active_student: 0 } as const;
+export const PLAN_CATALOG: Readonly<Record<PlanCode, PlanDefinition>> = {
+  student_starter: { code: `student_starter`, audience: `student`, name: `Aluno Starter`, priceCents: 1990, trialEligible: false, trialDays: 0, capabilities: [`student_interactions`], monthlyQuotas: { ...zero, interactions: 20 } },
+  student_full: { code: `student_full`, audience: `student`, name: `Aluno Full`, priceCents: 2990, trialEligible: true, trialDays: 7, capabilities: [`student_interactions`, `ai_generation`, `whisper`, `published_professional_content`, `pro_benefit_price`], monthlyQuotas: { whisper_minutes: 30, workouts: 8, diets: 8, interactions: 100, generations_per_active_student: 0 }, proLinkPriceCents: 1990 },
+  student_pro: { code: `student_pro`, audience: `student`, name: `Aluno PRO`, priceCents: 0, trialEligible: false, trialDays: 0, capabilities: [`published_professional_content`], monthlyQuotas: zero },
+  professional_starter: { code: `professional_starter`, audience: `professional`, name: `Profissional Starter`, priceCents: 4990, trialEligible: false, trialDays: 0, capabilities: [`ai_generation`, `published_professional_content`], monthlyQuotas: { workouts: 100, diets: 100, interactions: 0, generations_per_active_student: 10 } },
+  professional_growth: { code: `professional_growth`, audience: `professional`, name: `Profissional Growth`, priceCents: 11990, trialEligible: false, trialDays: 0, capabilities: [`ai_generation`, `whisper`, `published_professional_content`], monthlyQuotas: { whisper_minutes: 600, workouts: 250, diets: 250, interactions: 0, generations_per_active_student: 20 } },
+  professional_top: { code: `professional_top`, audience: `professional`, name: `Profissional TOP`, priceCents: 18990, trialEligible: true, trialDays: 7, capabilities: [`ai_generation`, `whisper`, `published_professional_content`], monthlyQuotas: { whisper_minutes: 1200, workouts: 500, diets: 500, interactions: 0, generations_per_active_student: 50 } }
+};
+export const TRIAL_BUDGETS: Readonly<Partial<Record<PlanCode, Readonly<Partial<Record<QuotaKey, number>>>>>> = { student_full: { whisper_minutes: 10, workouts: 2, diets: 2, interactions: 25, generations_per_active_student: 0 }, professional_top: { whisper_minutes: 100, workouts: 20, diets: 20, interactions: 0, generations_per_active_student: 5 } };
+export function getPlan(code: string | null | undefined): PlanDefinition | null { return code && code in PLAN_CATALOG ? PLAN_CATALOG[code as PlanCode] : null; }
+export function getQuotaLimit(plan: PlanCode, bucket: QuotaBucket, key: QuotaKey): number { const definition = PLAN_CATALOG[plan]; if (bucket === `trial`) return TRIAL_BUDGETS[plan]?.[key] ?? 0; return definition.monthlyQuotas[key] ?? 0; }
+export function hasCatalogCapability(plan: PlanCode, capability: Capability): boolean { return PLAN_CATALOG[plan].capabilities.includes(capability); }
+

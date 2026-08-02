@@ -1,4 +1,4 @@
-# Documento de entrega — FitApp BR
+# Documento de entrega — Cadia
 
 Deploy na VPS Hostinger (`143.95.222.0`), usuário `deploy`.
 

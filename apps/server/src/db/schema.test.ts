@@ -19,7 +19,13 @@ import pg from 'pg';
  */
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
-const MIGRATIONS = ['0001_init.sql', '0002_rls.sql', '0003_invites.sql'];
+const MIGRATIONS = [
+  '0001_init.sql',
+  '0002_rls.sql',
+  '0003_invites.sql',
+  '0008_body_measurements_and_skinfolds.sql',
+  '0009_bilateral_calf_measurements.sql',
+];
 
 // Emula o que o Supabase fornece: schema `auth` com uid() lendo o claim do JWT.
 const SUPABASE_STUB = `
@@ -181,6 +187,45 @@ describe('esquema do banco', { skip: !DATABASE_URL ? 'TEST_DATABASE_URL não def
             [s[0].id],
           ),
         /diet_adherence_pct/,
+      );
+    });
+  });
+
+  describe('medidas laterais e Pollock 7', () => {
+    test('aceita medidas bilaterais e uma avaliação das sete dobras', async () => {
+      const { rows: s } = await db.query("insert into students (profile) values ('basic') returning id");
+      const { rows: m } = await db.query(
+        `insert into measurements (
+          student_id, arm_left_relaxed_cm, arm_right_relaxed_cm,
+          arm_left_contracted_cm, arm_right_contracted_cm,
+          thigh_left_cm, thigh_right_cm, forearm_left_cm, forearm_right_cm,
+          calf_left_cm, calf_right_cm
+        ) values ($1, 30, 31, 33, 34, 55, 56, 25, 26, 37, 38) returning id`,
+        [s[0].id],
+      );
+
+      const { rows } = await db.query(
+        `insert into skinfold_assessments (
+          student_id, measurement_id, chest_mm, midaxillary_mm, triceps_mm,
+          subscapular_mm, abdominal_mm, suprailiac_mm, thigh_mm, sum7_mm,
+          age_years, sex, estimated_body_fat_pct
+        ) values ($1, $2, 10, 10, 10, 10, 10, 10, 10, 70, 30, 'male', 8.7)
+        returning sum7_mm, sex`,
+        [s[0].id, m[0].id],
+      );
+
+      assert.equal(rows[0].sum7_mm, '70.0');
+      assert.equal(rows[0].sex, 'male');
+    });
+
+    test('recusa circunferência fora do limite da nova coluna', async () => {
+      const { rows: s } = await db.query("insert into students (profile) values ('basic') returning id");
+      await assert.rejects(
+        () => db.query(
+          'insert into measurements (student_id, forearm_left_cm) values ($1, 9)',
+          [s[0].id],
+        ),
+        /measurements_forearm_left_cm_check/,
       );
     });
   });

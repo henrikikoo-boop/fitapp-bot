@@ -90,11 +90,45 @@ export interface Measurement {
   id: string;
   measured_at: string;
   weight_kg: number | null;
+  body_fat_pct: number | null;
   waist_cm: number | null;
   hip_cm: number | null;
   chest_cm: number | null;
   arm_cm: number | null;
+  arm_left_relaxed_cm: number | null;
+  arm_right_relaxed_cm: number | null;
+  arm_left_contracted_cm: number | null;
+  arm_right_contracted_cm: number | null;
   thigh_cm: number | null;
+  thigh_left_cm: number | null;
+  thigh_right_cm: number | null;
+  forearm_left_cm: number | null;
+  forearm_right_cm: number | null;
+  calf_cm: number | null;
+  calf_left_cm: number | null;
+  calf_right_cm: number | null;
+  neck_cm: number | null;
+  notes: string | null;
+}
+
+export interface SkinfoldAssessment {
+  id: string;
+  measurement_id: string | null;
+  measured_at: string;
+  chest_mm: number;
+  midaxillary_mm: number;
+  triceps_mm: number;
+  subscapular_mm: number;
+  abdominal_mm: number;
+  suprailiac_mm: number;
+  thigh_mm: number;
+  sum7_mm: number;
+  age_years: number | null;
+  sex: 'female' | 'male' | 'other' | null;
+  body_density: number | null;
+  estimated_body_fat_pct: number | null;
+  formula_version: string;
+  notes: string | null;
 }
 
 export interface Anamnesis {

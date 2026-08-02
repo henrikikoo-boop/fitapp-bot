@@ -31,7 +31,7 @@ export default function LoginPage() {
   return (
     <div className="auth-page">
       <div className="card auth-card">
-        <h1 style={{ marginBottom: 4 }}>FitApp</h1>
+        <h1 style={{ marginBottom: 4 }}>Cadia</h1>
         <p className="subtitle" style={{ marginBottom: 20 }}>
           Painel do coach
         </p>

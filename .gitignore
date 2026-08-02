@@ -8,8 +8,23 @@ build/
 .env
 .env.local
 .env.*.local
+.env.*
+!.env.example
 *.pem
 *.key
+*.backup
+*.new
+
+# Scripts locais de configuração e diagnóstico podem conter credenciais.
+check_vault.js
+create_secrets.sql
+create_vault_secrets.js
+fix_vault*.sql
+update_vault_secret.js
+test-db*.js
+test-pg.js
+testdb.js
+scripts/*secrets*.sql
 
 *.log
 npm-debug.log*
@@ -20,6 +35,7 @@ Thumbs.db
 coverage/
 *.tsbuildinfo
 next-env.d.ts
+docs/supabase/.temp/
 
 # Arquivos de processo e logs
 *.pid

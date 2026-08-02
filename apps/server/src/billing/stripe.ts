@@ -101,39 +101,21 @@ export function constructWebhookEvent(rawBody: Buffer, signature: string): Strip
  * do evento, então reenvio colide e sai), e só então aplicamos o efeito.
  */
 export async function handleStripeEvent(event: Stripe.Event): Promise<void> {
-  const { error } = await db
-    .from('stripe_events')
-    .insert({ id: event.id, type: event.type, payload: event as unknown as object });
-
-  if (error) {
-    // 23505 = unique_violation: já processamos este evento.
-    if ((error as { code?: string }).code === '23505') {
-      logger.debug({ eventId: event.id }, 'evento do Stripe repetido; ignorando');
-      return;
-    }
-    throw error;
-  }
+  const claimResult = await db.rpc('billing_claim_stripe_event', { p_event_id: event.id, p_type: event.type, p_payload: event as unknown as object, p_event_created_at: new Date(event.created * 1000).toISOString() }); if (claimResult.error) throw claimResult.error; const claim = Array.isArray(claimResult.data) ? claimResult.data[0] : claimResult.data; if (!claim?.claimed || !claim.claim_token) return; const claimToken = claim.claim_token;
 
   try {
     await applyEvent(event);
-    await db
-      .from('stripe_events')
-      .update({ processed_at: new Date().toISOString() })
-      .eq('id', event.id);
+    const processed = await db.rpc('billing_mark_stripe_event_processed', { p_event_id: event.id, p_claim_token: claimToken }); if (processed.error || processed.data !== true) throw processed.error ?? new Error('Stripe event was not marked processed');
   } catch (err) {
-    await db
-      .from('stripe_events')
-      .update({ error: String(err).slice(0, 1000) })
-      .eq('id', event.id);
+    const failed = await db.rpc('billing_mark_stripe_event_failed', { p_event_id: event.id, p_claim_token: claimToken, p_error: err instanceof DomainError ? err.message.slice(0, 500) : 'stripe_event_processing_failed' }); if (failed.error) logger.error({ eventId: event.id, code: (failed.error as { code?: string }).code }, 'failed to persist Stripe failure state');
     throw err;
   }
 }
-
 async function applyEvent(event: Stripe.Event): Promise<void> {
   switch (event.type) {
     case 'checkout.session.completed': {
       const session = event.data.object as Stripe.Checkout.Session;
-      await onCheckoutCompleted(session);
+      await onCheckoutCompleted(session, new Date(event.created * 1000));
       break;
     }
 
@@ -141,7 +123,7 @@ async function applyEvent(event: Stripe.Event): Promise<void> {
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted': {
       const sub = event.data.object as Stripe.Subscription;
-      await syncSubscription(sub);
+      await syncSubscription(sub, new Date(event.created * 1000));
       break;
     }
 
@@ -157,7 +139,7 @@ async function applyEvent(event: Stripe.Event): Promise<void> {
   }
 }
 
-async function onCheckoutCompleted(session: Stripe.Checkout.Session): Promise<void> {
+async function onCheckoutCompleted(session: Stripe.Checkout.Session, eventCreatedAt = new Date()): Promise<void> {
   const studentId = session.client_reference_id ?? session.metadata?.student_id;
   if (!studentId) {
     logger.warn({ sessionId: session.id }, 'checkout sem student_id');
@@ -178,10 +160,11 @@ async function onCheckoutCompleted(session: Stripe.Checkout.Session): Promise<vo
         await db.from('students').select('profile').eq('id', studentId).single(),
       );
       if (student.profile !== 'coached') {
-        await db
+        unwrap(await db
           .from('students')
           .update({ profile: product.grants_profile, status: 'active' })
-          .eq('id', studentId);
+          .eq('id', studentId)
+          .select('id').single());
       }
     }
   }
@@ -191,81 +174,58 @@ async function onCheckoutCompleted(session: Stripe.Checkout.Session): Promise<vo
     const sub = await s.subscriptions.retrieve(
       typeof session.subscription === 'string' ? session.subscription : session.subscription.id,
     );
-    await syncSubscription(sub);
+    await syncSubscription(sub, eventCreatedAt);
   }
 }
 
-async function syncSubscription(sub: Stripe.Subscription): Promise<void> {
-  const studentId = sub.metadata?.student_id ?? null;
-  const coachId = sub.metadata?.coach_id ?? null;
-
-  if (!studentId && !coachId) {
-    logger.warn({ subscriptionId: sub.id }, 'assinatura sem dono identificado');
-    return;
+async function syncSubscription(sub: Stripe.Subscription, eventCreatedAt = new Date()): Promise<void> {
+  const stripeCustomerId = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id ?? null;
+  const stripePriceId = sub.items.data[0]?.price?.id ?? null;
+  const metadataStudentId = sub.metadata?.student_id ?? null;
+  const metadataCoachId = sub.metadata?.coach_id ?? null;
+  const metadataProductId = sub.metadata?.product_id ?? null;
+  let local = unwrapMaybe<{ id: string; student_id: string | null; coach_id: string | null; product_id: string | null; stripe_subscription_id: string | null; stripe_event_created_at: string | null }>(await db.from('subscriptions').select('id, student_id, coach_id, product_id, stripe_subscription_id, stripe_event_created_at').eq('stripe_subscription_id', sub.id).maybeSingle());
+  let candidate = local;
+  if (!candidate && stripeCustomerId) {
+    const customerRows = unwrap<{ id: string; student_id: string | null; coach_id: string | null; product_id: string | null; stripe_subscription_id: string | null; stripe_event_created_at: string | null }[]>(await db.from('subscriptions').select('id, student_id, coach_id, product_id, stripe_subscription_id, stripe_event_created_at').eq('stripe_customer_id', stripeCustomerId).order('updated_at', { ascending: false }));
+    if (stripePriceId) {
+      const matchingProduct = unwrapMaybe<{ id: string }>(await db.from('products').select('id').eq('stripe_price_id', stripePriceId).maybeSingle());
+      candidate = matchingProduct ? customerRows.find((row) => row.product_id === matchingProduct.id) ?? null : null;
+    } else candidate = customerRows[0] ?? null;
   }
-
-  const productId = sub.metadata?.product_id ?? null;
-
-  await db.from('subscriptions').upsert(
-    {
-      student_id: studentId,
-      coach_id: coachId,
-      product_id: productId,
-      status: sub.status as SubscriptionStatus,
-      stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
-      stripe_subscription_id: sub.id,
-      current_period_start: new Date(sub.current_period_start * 1000).toISOString(),
-      current_period_end: new Date(sub.current_period_end * 1000).toISOString(),
-      cancel_at_period_end: sub.cancel_at_period_end,
-      canceled_at: sub.canceled_at ? new Date(sub.canceled_at * 1000).toISOString() : null,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'stripe_subscription_id' },
-  );
-
-  // Assinatura encerrada rebaixa o aluno avulso para o perfil básico. Ele não
-  // perde histórico — perde a geração por IA.
+  const priceProduct = !metadataProductId && stripePriceId ? unwrapMaybe<{ id: string }>(await db.from('products').select('id').eq('stripe_price_id', stripePriceId).maybeSingle()) : null;
+  const studentId = metadataStudentId ?? candidate?.student_id ?? null;
+  const coachId = metadataCoachId ?? candidate?.coach_id ?? null;
+  const productId = metadataProductId ?? candidate?.product_id ?? priceProduct?.id ?? null;
+  if (!studentId && !coachId) { logger.warn({ subscriptionId: sub.id }, 'assinatura sem dono identificado'); return; }
+  if (studentId && coachId) throw new DomainError('Assinatura Stripe com proprietários conflitantes.');
+  if (candidate?.stripe_event_created_at && eventCreatedAt < new Date(candidate.stripe_event_created_at)) { logger.debug({ subscriptionId: sub.id }, 'evento Stripe antigo ignorado'); return; }
+  const periodPayload = { ...(sub.current_period_start ? { current_period_start: new Date(sub.current_period_start * 1000).toISOString() } : {}), ...(sub.current_period_end ? { current_period_end: new Date(sub.current_period_end * 1000).toISOString() } : {}), ...(sub.trial_end ? { trial_ends_at: new Date(sub.trial_end * 1000).toISOString() } : {}), ...(sub.canceled_at ? { canceled_at: new Date(sub.canceled_at * 1000).toISOString() } : {}) };
+  const values = { ...(studentId ? { student_id: studentId } : {}), ...(coachId ? { coach_id: coachId } : {}), ...(productId ? { product_id: productId } : {}), status: sub.status as SubscriptionStatus, ...(stripeCustomerId ? { stripe_customer_id: stripeCustomerId } : {}), stripe_subscription_id: sub.id, ...periodPayload, cancel_at_period_end: sub.cancel_at_period_end, stripe_event_created_at: eventCreatedAt.toISOString(), updated_at: new Date().toISOString() };
+  if (candidate && (candidate.stripe_subscription_id === null || candidate.stripe_subscription_id === sub.id)) local = unwrap<{ id: string }>(await db.from('subscriptions').update(values).eq('id', candidate.id).select('id, student_id, coach_id, product_id, stripe_subscription_id, stripe_event_created_at').single()) as typeof candidate;
+  else local = unwrap<{ id: string }>(await db.from('subscriptions').insert(values).select('id, student_id, coach_id, product_id, stripe_subscription_id, stripe_event_created_at').single()) as typeof candidate;
+  unwrap(await db.from('payments').update({ subscription_id: local!.id, student_id: studentId, coach_id: coachId }).eq('stripe_subscription_id', sub.id).is('subscription_id', null).select('id'));
+  const projection = await db.rpc('billing_sync_legacy_subscription', { p_subscription_id: local!.id, p_event_created_at: eventCreatedAt.toISOString() });
+  if (projection.error || !projection.data) throw projection.error ?? new Error('legacy subscription projection failed');
   if (studentId && !ENTITLED.includes(sub.status as SubscriptionStatus)) {
-    const student = unwrap<{ profile: string }>(
-      await db.from('students').select('profile').eq('id', studentId).single(),
-    );
-    if (student.profile === 'ai') {
-      await db.from('students').update({ profile: 'basic' }).eq('id', studentId);
-      logger.info({ studentId }, 'assinatura encerrada; perfil rebaixado para basic');
-    }
+    const student = unwrap<{ profile: string }>(await db.from('students').select('profile').eq('id', studentId).single());
+    if (student.profile === 'ai') { unwrap(await db.from('students').update({ profile: 'basic' }).eq('id', studentId).select('id').single()); logger.info({ studentId }, 'assinatura encerrada; perfil rebaixado para basic'); }
   }
 }
-
 async function recordInvoice(invoice: Stripe.Invoice): Promise<void> {
-  const subscriptionId =
-    typeof invoice.subscription === 'string' ? invoice.subscription : invoice.subscription?.id;
-
-  const local = subscriptionId
-    ? unwrapMaybe<{ id: string; student_id: string | null; coach_id: string | null }>(
-        await db
-          .from('subscriptions')
-          .select('id, student_id, coach_id')
-          .eq('stripe_subscription_id', subscriptionId)
-          .maybeSingle(),
-      )
-    : null;
-
-  await db.from('payments').upsert(
-    {
-      subscription_id: local?.id ?? null,
-      student_id: local?.student_id ?? null,
-      coach_id: local?.coach_id ?? null,
-      stripe_invoice_id: invoice.id,
-      stripe_payment_intent_id:
-        typeof invoice.payment_intent === 'string' ? invoice.payment_intent : null,
-      amount_cents: invoice.amount_paid || invoice.amount_due,
-      currency: invoice.currency,
-      status: invoice.status ?? 'open',
-      paid_at: invoice.status_transitions?.paid_at
-        ? new Date(invoice.status_transitions.paid_at * 1000).toISOString()
-        : null,
-      invoice_url: invoice.hosted_invoice_url ?? null,
-    },
-    { onConflict: 'stripe_invoice_id' },
-  );
+  const stripeSubscriptionId = typeof invoice.subscription === 'string' ? invoice.subscription : invoice.subscription?.id ?? null;
+  const stripeCustomerId = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id ?? null;
+  const local = stripeSubscriptionId
+    ? unwrapMaybe<{ id: string; student_id: string | null; coach_id: string | null }>(await db.from('subscriptions').select('id, student_id, coach_id').eq('stripe_subscription_id', stripeSubscriptionId).maybeSingle())
+    : stripeCustomerId
+      ? unwrapMaybe<{ id: string; student_id: string | null; coach_id: string | null }>(await db.from('subscriptions').select('id, student_id, coach_id').eq('stripe_customer_id', stripeCustomerId).order('updated_at', { ascending: false }).limit(1).maybeSingle())
+      : null;
+  unwrap(await db.from('payments').upsert({
+    subscription_id: local?.id ?? null, student_id: local?.student_id ?? null, coach_id: local?.coach_id ?? null,
+    stripe_subscription_id: stripeSubscriptionId, stripe_invoice_id: invoice.id,
+    stripe_payment_intent_id: typeof invoice.payment_intent === 'string' ? invoice.payment_intent : invoice.payment_intent?.id ?? null,
+    amount_cents: invoice.amount_paid || invoice.amount_due, currency: invoice.currency, status: invoice.status ?? 'open',
+    paid_at: invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : null,
+    invoice_url: invoice.hosted_invoice_url ?? null,
+  }, { onConflict: 'stripe_invoice_id' }).select('id').single());
 }

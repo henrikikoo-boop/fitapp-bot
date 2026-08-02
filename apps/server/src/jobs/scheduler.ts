@@ -205,7 +205,7 @@ async function sendCheckinReminder(studentId: string, jobId: string): Promise<vo
   if (!existing) {
     await sendToStudent(
       studentId,
-      'Oi! Passando para o check-in de hoje. Leva menos de um minuto. 🙂',
+      'Oi! A Cadia passa para lembrar do check-in de hoje. Leva menos de um minuto. 🙂',
       [{ label: '✅ Fazer check-in', data: 'menu:checkin' }],
     );
   }
