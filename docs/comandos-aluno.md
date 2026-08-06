@@ -10,6 +10,7 @@ número correspondente (ex.: `1`).
 | `/menu` | Abre o menu principal: check-in, peso, medidas, avaliação por foto, dieta, treino e progresso. |
 | `/checkin` | Check-in diário: dieta, treino, energia e observações. |
 | `/avaliacao` | Avaliação corporal por foto (3 fotos: frente, lado e costas). 1 rodada por semana no plano Full. |
+| `/refeicao` | Análise de refeição por foto: estima kcal e macros em faixas. Até 3 fotos por dia no plano Full. |
 | `/peso` | Registra o peso do dia. |
 | `/medidas` | Registra medidas corporais (antropométricas ou dobras cutâneas Pollock 7). |
 | `/dieta` | Mostra a dieta ativa (prescrita pelo seu professor). |

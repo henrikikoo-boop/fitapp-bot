@@ -434,6 +434,32 @@ export const aiBodyAssessmentSchema = z.object({
 });
 export type AiBodyAssessment = z.infer<typeof aiBodyAssessmentSchema>;
 
+/**
+ * Análise de refeição por foto (IA com visão). Por contrato os valores são
+ * FAIXAS — nunca precisão falsa: "Estimativa visual: 550–750 kcal". O modelo
+ * lista alimentos e porções; o servidor é quem valida faixas e totais.
+ */
+export const aiMealPhotoSchema = z.object({
+  detected_items: z.array(z.object({
+    name: z.string().trim().min(1).max(200),
+    estimated_portion: z.string().trim().min(1).max(200),
+    confidence: z.enum(['low', 'medium', 'high']),
+  })).min(1).max(20),
+  estimated_calories_lo: z.number().int().min(0).max(5000),
+  estimated_calories_hi: z.number().int().min(0).max(5000),
+  estimated_protein_g_lo: z.number().min(0).max(500),
+  estimated_protein_g_hi: z.number().min(0).max(500),
+  estimated_carbs_g_lo: z.number().min(0).max(1000),
+  estimated_carbs_g_hi: z.number().min(0).max(1000),
+  estimated_fat_g_lo: z.number().min(0).max(500),
+  estimated_fat_g_hi: z.number().min(0).max(500),
+  uncertainty_reasons: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
+  moderation_flags: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
+  needs_clarification: z.boolean().default(false),
+  summary: z.string().trim().min(1).max(4000),
+});
+export type AiMealPhoto = z.infer<typeof aiMealPhotoSchema>;
+
 export const aiGenerationRequestSchema = z.object({
   kind: z.enum(['diet', 'workout']),
 });

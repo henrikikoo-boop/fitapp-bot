@@ -1,9 +1,11 @@
 import {
   aiBodyAssessmentSchema,
   aiDietOutputSchema,
+  aiMealPhotoSchema,
   aiWorkoutOutputSchema,
   type AiBodyAssessment,
   type AiDietOutput,
+  type AiMealPhoto,
   type AiWorkoutOutput,
 } from '@fitapp/contracts';
 
@@ -96,6 +98,65 @@ export function validateBodyAssessment(assessment: ReturnType<typeof sanitizeBod
   if (assessment.estimatedBodyFatPct !== null && (assessment.estimatedBodyFatPct < 3 || assessment.estimatedBodyFatPct > 60)) {
     warnings.push('percentual fora da faixa plausível');
   }
+  return warnings;
+}
+
+export function parseMealPhotoOutput(value: unknown): AiMealPhoto {
+  return aiMealPhotoSchema.parse(value);
+}
+
+export type SanitizedMealPhoto = ReturnType<typeof sanitizeMealPhotoOutput>;
+
+/**
+ * Normaliza a análise de refeição para persistência/resposta. A IA entrega
+ * FAIXAS; aqui garantimos ordem (lo <= hi), limites superiores defensivos e
+ * campos de texto sanitizados — nunca precisão falsa.
+ */
+export function sanitizeMealPhotoOutput(output: AiMealPhoto): {
+  detectedItems: { name: string; estimatedPortion: string; confidence: AiMealPhoto['detected_items'][number]['confidence'] }[];
+  estimatedCalories: { lo: number; hi: number };
+  estimatedProteinG: { lo: number; hi: number };
+  estimatedCarbsG: { lo: number; hi: number };
+  estimatedFatG: { lo: number; hi: number };
+  uncertaintyReasons: string[];
+  moderationFlags: string[];
+  needsClarification: boolean;
+  summary: string;
+} {
+  const pair = (lo: number, hi: number, cap: number) => ({
+    lo: Math.max(0, Math.min(lo, hi, cap)),
+    hi: Math.max(0, Math.min(Math.max(lo, hi), cap)),
+  });
+  return {
+    detectedItems: output.detected_items.map((item) => ({
+      name: item.name,
+      estimatedPortion: item.estimated_portion,
+      confidence: item.confidence,
+    })),
+    estimatedCalories: pair(output.estimated_calories_lo, output.estimated_calories_hi, 5000),
+    estimatedProteinG: pair(output.estimated_protein_g_lo, output.estimated_protein_g_hi, 500),
+    estimatedCarbsG: pair(output.estimated_carbs_g_lo, output.estimated_carbs_g_hi, 1000),
+    estimatedFatG: pair(output.estimated_fat_g_lo, output.estimated_fat_g_hi, 500),
+    uncertaintyReasons: output.uncertainty_reasons.slice(0, 10),
+    moderationFlags: output.moderation_flags.slice(0, 10),
+    needsClarification: output.needs_clarification,
+    summary: output.summary.trim(),
+  };
+}
+
+/**
+ * Guardrails da análise de refeição: marca para revisão quando o modelo pede
+ * esclarecimento, sinaliza moderação ou tem confiança baixa — nunca exibe
+ * precisão falsa. Não bloqueia a resposta por si só.
+ */
+export function validateMealPhoto(assessment: ReturnType<typeof sanitizeMealPhotoOutput>): string[] {
+  const warnings: string[] = [];
+  if (assessment.needsClarification) warnings.push('refeição ambígua: pede esclarecimento do aluno');
+  if (assessment.moderationFlags.length > 0) warnings.push(`alerta de moderação: ${assessment.moderationFlags.length}`);
+  if (assessment.detectedItems.length > 0 && assessment.detectedItems.every((item) => item.confidence === 'low')) {
+    warnings.push('confiança baixa: a foto não permite identificar os alimentos');
+  }
+  if (assessment.estimatedCalories.hi > 4000) warnings.push('calorias fora da faixa plausível para uma refeição');
   return warnings;
 }
 

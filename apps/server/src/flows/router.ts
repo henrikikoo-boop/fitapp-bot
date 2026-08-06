@@ -20,6 +20,7 @@ import {
 } from '../repos/tracking.js';
 import { generateDietPlan, generateProgressSummary, generateWorkoutPlan } from '../ai/generate.js';
 import { generateBodyAssessment, type AssessmentPhoto } from '../ai/assessment.js';
+import { analyzeMealPhoto } from '../ai/meal.js';
 import { AiUnavailableError } from '../ai/client.js';
 import { BillingProviderDeniedError } from '../billing/ai-gate.js';
 import { nextStep, splitAnswers, stepById, progressLabel, type AnswerValue } from './anamnesis.js';
@@ -99,14 +100,17 @@ async function route(
     return [{ text: 'Beleza, cancelei. Manda /menu quando quiser recomeçar.', parseMode: 'plain' }];
   }
 
-  // Imagem sempre olha o fluxo ativo antes: durante a avaliação por foto, a
-  // foto (com ou sem legenda) pertence ao wizard, não ao progresso.
+  // Imagem sempre olha o fluxo ativo antes: durante a avaliação por foto ou a
+  // refeição por foto, a foto (com ou sem legenda) pertence ao wizard.
   if (msg.media?.kind === 'image') {
     const photoState = await getState(msg.channel, msg.externalId);
     if (photoState && photoState.step.startsWith('photo.assess')) {
       return continuePhotoAssessment(
         ctx, msg, input, photoState.step.slice('photo.assess.'.length), photoState.draft,
       );
+    }
+    if (photoState && photoState.step.startsWith('meal.')) {
+      return continueMealPhoto(ctx, msg);
     }
     // Foto sem legenda é foto de progresso. Precisa vir antes do roteamento por
     // texto: com `input` vazio, cairia no "não entendi" — que é como o bot se
@@ -157,6 +161,9 @@ async function route(
 
     case lower === '/avaliacao' || input === 'menu:assessment':
       return startPhotoAssessment(ctx, msg);
+
+    case lower === '/refeicao' || input === 'menu:meal':
+      return startMealPhoto(ctx, msg);
 
     case lower === '/dieta' || input === 'menu:diet':
       return showPlan(ctx, 'diet');
@@ -744,6 +751,7 @@ function mainMenu(ctx: StudentContext): OutboundMessage {
     { label: '⚖️ Peso', data: 'menu:weight' },
     { label: '📏 Medidas', data: 'menu:measures' },
     { label: '🤖 Avaliação por foto', data: 'menu:assessment' },
+    { label: '🍽️ Refeição por foto', data: 'menu:meal' },
     { label: '🥗 Minha dieta', data: 'menu:diet' },
     { label: '🏋️ Meu treino', data: 'menu:workout' },
     { label: '📊 Progresso', data: 'menu:progress' },
@@ -764,6 +772,7 @@ function helpText(ctx: StudentContext): OutboundMessage {
     '/peso — registrar peso',
     '/medidas — registrar medidas',
     '/avaliacao — avaliação corporal por foto',
+    '/refeicao — análise de refeição por foto',
     '/dieta — ver sua dieta',
     '/treino — ver seu treino',
     '/progresso — seu resumo de progresso',
@@ -963,6 +972,9 @@ async function continueFlow(
   }
   if (step.startsWith('photo.assess')) {
     return continuePhotoAssessment(ctx, msg, input, step.slice('photo.assess.'.length), draft);
+  }
+  if (step.startsWith('meal.')) {
+    return continueMealPhoto(ctx, msg);
   }
 
   await clearState(msg.channel, msg.externalId);
@@ -1408,6 +1420,98 @@ async function runPhotoAssessment(
   if (result.warnings.length) {
     lines.push('', '⚠️ Esta avaliação ficou marcada para revisão do profissional:');
     lines.push(...result.warnings.map((w) => `• ${w}`));
+  }
+
+  lines.push('', AI_DISCLAIMER_SHORT);
+
+  return [{ text: lines.join('\n'), parseMode: 'markdown' }, mainMenu(ctx)];
+}
+
+// -----------------------------------------------------------------------------
+// Refeição por foto
+// -----------------------------------------------------------------------------
+
+async function startMealPhoto(ctx: StudentContext, msg: InboundMessage): Promise<OutboundMessage[]> {
+  if (ctx.student.profile === 'coached') {
+    throw new ForbiddenError(
+      'Sua alimentação é acompanhada pelo seu professor — registre com a orientação dele.',
+    );
+  }
+  if (!(await canUseAi(ctx.student))) {
+    throw new ForbiddenError(
+      'A análise de refeição por foto faz parte do plano Assistente com IA. Manda /planos para ver como ativar.',
+    );
+  }
+  if (!features.ai) {
+    throw new DomainError('A análise por IA está temporariamente indisponível.');
+  }
+
+  await setState(msg.channel, msg.externalId, 'meal.photo', {});
+  return [
+    {
+      text: '🍽️ *Refeição por foto*\n\nManda a foto do seu prato que eu estimo kcal e macros (em faixas). Até 3 fotos por dia no plano Full.',
+      parseMode: 'markdown',
+      buttons: [{ label: 'Cancelar', data: '/cancelar' }],
+    },
+  ];
+}
+
+async function continueMealPhoto(ctx: StudentContext, msg: InboundMessage): Promise<OutboundMessage[]> {
+  const media = msg.media!;
+  await clearState(msg.channel, msg.externalId);
+
+  const path = await storeProgressPhoto(ctx.student.id, msg.channel, media.providerId);
+  let result;
+  try {
+    result = await analyzeMealPhoto({
+      student: ctx.student,
+      anamnesis: await getLatestAnamnesis(ctx.student.id),
+      storagePath: path,
+      operationId: `${msg.channel}:${msg.externalId}:${msg.providerMessageId ?? 'meal'}`,
+    });
+  } catch (err) {
+    if (err instanceof BillingProviderDeniedError) {
+      return [
+        {
+          text: 'Você já usou suas 3 análises de refeição de hoje. O limite renova amanhã.',
+          parseMode: 'plain',
+        },
+      ];
+    }
+    if (err instanceof AiUnavailableError) {
+      return [{ text: err.message, parseMode: 'plain' }];
+    }
+    throw err;
+  }
+
+  const a = result.analysis;
+  const lines = ['🍽️ *Estimativa da refeição*', ''];
+
+  if (a.detectedItems.length) {
+    lines.push(...a.detectedItems.map((item) => `• ${item.name} — ${item.estimatedPortion}`));
+    lines.push('');
+  }
+
+  lines.push(`Calorias: ${a.estimatedCalories.lo}–${a.estimatedCalories.hi} kcal`);
+  lines.push(
+    `Proteína: ${a.estimatedProteinG.lo}–${a.estimatedProteinG.hi} g | ` +
+    `Carbo: ${a.estimatedCarbsG.lo}–${a.estimatedCarbsG.hi} g | ` +
+    `Gordura: ${a.estimatedFatG.lo}–${a.estimatedFatG.hi} g`,
+  );
+
+  if (a.summary) lines.push('', a.summary);
+
+  if (a.needsClarification) {
+    lines.push(
+      '',
+      '⚠️ Não consegui estimar bem esta refeição. Manda uma foto mais clara, ou descreve os alimentos em texto.',
+    );
+  }
+  if (a.uncertaintyReasons.length) {
+    lines.push('', 'Margem mais larga porque: ' + a.uncertaintyReasons.join('; ') + '.');
+  }
+  if (result.warnings.length) {
+    lines.push('', '⚠️ ' + result.warnings.join('; ') + '.');
   }
 
   lines.push('', AI_DISCLAIMER_SHORT);
