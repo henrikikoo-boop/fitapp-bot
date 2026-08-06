@@ -235,4 +235,29 @@ describe('adapter da Evolution API', () => {
     });
     await assert.rejects(() => adapter.send('5511999999999', { text: 'oi' }), /instance unavailable/);
   });
+
+  test('envia documento base64 para o endpoint sendMedia', async () => {
+    const calls: { input: string | URL; init?: RequestInit }[] = [];
+    const adapter = createEvolutionAdapter({
+      apiUrl: 'https://evolution.example.test/',
+      apiKey: 'test-evolution-key',
+      instance: 'cadia-test',
+      fetcher: async (input, init) => {
+        calls.push({ input, init });
+        return new Response(JSON.stringify({ key: { id: 'evo-doc-1' } }), { status: 200 });
+      },
+    });
+
+    const result = await adapter.send('5511999999999', {
+      text: 'relatório',
+      document: { filename: 'relatorio.pdf', content: Buffer.from('%PDF-dados'), mimeType: 'application/pdf' },
+    });
+
+    assert.equal(result.providerMessageId, 'evo-doc-1');
+    assert.equal(calls[0]?.input, 'https://evolution.example.test/message/sendMedia/cadia-test');
+    const body = JSON.parse(String(calls[0]?.init?.body));
+    assert.equal(body.mediatype, 'document');
+    assert.equal(body.fileName, 'relatorio.pdf');
+    assert.equal(body.media, Buffer.from('%PDF-dados').toString('base64'));
+  });
 });

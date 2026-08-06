@@ -67,6 +67,36 @@ async function callGraph<T>(body: unknown): Promise<T> {
   return json as T;
 }
 
+/** Cloud API exige subir a mídia antes de enviar por id. Multipart montado à mão. */
+async function uploadGraphMedia(document: { filename: string; content: Buffer; mimeType: string }): Promise<{ id: string }> {
+  const boundary = `fitapp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const chunks: Buffer[] = [
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="messaging_product"\r\n\r\nwhatsapp\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="type"\r\n\r\n${document.mimeType}\r\n`),
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${document.filename.replace(/["\\]/g, '_')}"\r\nContent-Type: ${document.mimeType}\r\n\r\n`,
+    ),
+    document.content,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ];
+
+  const url = `https://graph.facebook.com/${GRAPH_VERSION}/${config.WHATSAPP_PHONE_NUMBER_ID}/media`;
+  const response = await fetchIpv4(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.WHATSAPP_ACCESS_TOKEN}`,
+      'Content-Type': `multipart/form-data; boundary=${boundary}`,
+    },
+    body: Buffer.concat(chunks),
+  });
+
+  const json = (await response.json()) as { error?: { message: string }; id?: string };
+  if (!response.ok || json.error || !json.id) {
+    throw new Error(`whatsapp upload: ${json.error?.message ?? response.status}`);
+  }
+  return { id: json.id };
+}
+
 /**
  * Converte nossos botões para o formato da Meta.
  *
@@ -128,6 +158,16 @@ const officialWhatsAppAdapter: ChannelAdapter = {
       // template aprovado, disparado pelo agendador.
       logger.warn({ externalId }, 'fora da janela de 24h; mensagem não enviada');
       return {};
+    }
+
+    if (message.document) {
+      const media = await uploadGraphMedia(message.document);
+      const result = await callGraph<{ messages?: { id: string }[] }>({
+        to: externalId,
+        type: 'document',
+        document: { id: media.id, filename: message.document.filename },
+      });
+      return { providerMessageId: result.messages?.[0]?.id };
     }
 
     const interactive = message.buttons?.length
@@ -192,11 +232,31 @@ export function createEvolutionAdapter(options: EvolutionAdapterOptions = {}): C
   return {
     kind: 'whatsapp',
 
-    async send(externalId, message) {
+async send(externalId, message) {
       const settings = evolutionSettings(options);
       if (!settings.apiUrl || !settings.apiKey || !settings.instance) {
         throw new Error('Evolution API não configurada.');
       }
+
+      if (message.document) {
+        const base64 = message.document.content.toString('base64');
+        const url = `${settings.apiUrl.replace(/\/$/, '')}/message/sendMedia/${encodeURIComponent(settings.instance)}`;
+        const response = await fetcher(url, {
+          method: 'POST',
+          headers: { apikey: settings.apiKey, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            number: externalId.replace(/@c\.us$/, ''),
+            mediatype: 'document',
+            media: base64,
+            fileName: message.document.filename,
+            delay: 0,
+          }),
+        });
+        const docBody = await response.json().catch(() => ({})) as { key?: { id?: string }; message?: string };
+        if (!response.ok) throw new Error(`evolution: ${docBody.message ?? response.status}`);
+        return { providerMessageId: docBody.key?.id };
+      }
+
       const url = `${settings.apiUrl.replace(/\/$/, '')}/message/sendText/${encodeURIComponent(settings.instance)}`;
       const text = message.buttons?.length
         ? `${message.text}\n\n${message.buttons.map((button, index) => `${index + 1}. ${button.label}`).join('\n')}`

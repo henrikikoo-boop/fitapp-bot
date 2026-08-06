@@ -4,8 +4,8 @@ import { isWhisperConfigured, transcribeWhisper, type WhisperInput, type Whisper
 import type { ResolvedEntitlements } from './entitlements.js';
 
 export type ProviderCapability = 'ai_generation' | 'whisper';
-export type ProviderQuotaKey = 'diets' | 'workouts' | 'interactions' | 'whisper_minutes' | 'generations_per_active_student';
-const PROVIDER_QUOTA_MAPPING: Record<ProviderCapability, readonly ProviderQuotaKey[]> = { ai_generation: ['diets', 'workouts', 'generations_per_active_student'], whisper: ['whisper_minutes'] };
+export type ProviderQuotaKey = 'diets' | 'workouts' | 'interactions' | 'whisper_minutes' | 'generations_per_active_student' | 'photo_assessments' | 'meal_photos' | 'second_opinions';
+const PROVIDER_QUOTA_MAPPING: Record<ProviderCapability, readonly ProviderQuotaKey[]> = { ai_generation: ['diets', 'workouts', 'generations_per_active_student', 'photo_assessments', 'meal_photos', 'second_opinions'], whisper: ['whisper_minutes'] };
 export function assertProviderQuotaMapping(capability: ProviderCapability, quotaKey: ProviderQuotaKey): void { if (!PROVIDER_QUOTA_MAPPING[capability].includes(quotaKey)) throw new BillingProviderDeniedError('Capability and quota mapping is incoherent.'); }
 export type BillingJsonValue = null | boolean | number | string | readonly BillingJsonValue[] | { readonly [key: string]: BillingJsonValue }; export interface BillingReservation { readonly reservationId: string; readonly periodId: string; readonly planCode: string; readonly isPro: boolean; readonly status: string; readonly isNew: boolean; readonly providerResult: BillingJsonValue; readonly reconciliationState: string; readonly unitsReserved: number; }
 export class BillingProviderDeniedError extends Error { constructor(message = 'Billing did not authorize this provider.') { super(message); this.name = 'BillingProviderDeniedError'; } }

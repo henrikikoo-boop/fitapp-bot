@@ -125,3 +125,34 @@ describe('billing catalog and RPC shape', function () {
 
 
 describe("billing catalog parity",()=>{test("covers Starter, PRO, Full, Growth and TOP Whisper parity",()=>{const expected={student_starter:[false,0],student_pro:[false,0],student_full:[true,30],professional_starter:[false,undefined],professional_growth:[true,600],professional_top:[true,1200]};for(const [code,pair] of Object.entries(expected)){const plan=PLAN_CATALOG[code as keyof typeof PLAN_CATALOG];assert.equal(plan.capabilities.includes("whisper"),pair[0],code);assert.equal(plan.monthlyQuotas.whisper_minutes,pair[1],code)}})})
+
+describe('billing photo quotas (sprint 2)', () => {
+  test('Starter and PRO have zero photo/meal/opinion quotas; Full gets the sustainable bundle', () => {
+    assert.equal(PLAN_CATALOG.student_starter.monthlyQuotas.photo_assessments, 0);
+    assert.equal(PLAN_CATALOG.student_starter.monthlyQuotas.meal_photos, 0);
+    assert.equal(PLAN_CATALOG.student_starter.monthlyQuotas.second_opinions, 0);
+    assert.equal(PLAN_CATALOG.student_pro.monthlyQuotas.photo_assessments, 0);
+    assert.equal(PLAN_CATALOG.student_full.monthlyQuotas.photo_assessments, 4);
+    assert.equal(PLAN_CATALOG.student_full.monthlyQuotas.meal_photos, 90);
+    assert.equal(PLAN_CATALOG.student_full.monthlyQuotas.second_opinions, 2);
+  });
+  test('trial keeps one photo assessment and limits meal photos', () => {
+    assert.equal(TRIAL_BUDGETS.student_full!.photo_assessments, 1);
+    assert.equal(TRIAL_BUDGETS.student_full!.meal_photos, 10);
+    assert.equal(TRIAL_BUDGETS.student_full!.second_opinions, 0);
+  });
+  test('entitlements expose the new limits to the flows', () => {
+    const result = resolveEntitlements(activeFull);
+    assert.equal(result.limits.photo_assessments, 4);
+    assert.equal(result.limits.meal_photos, 90);
+    assert.equal(result.limits.second_opinions, 2);
+    const starter = resolveEntitlements({ role: 'student', status: 'active', planCode: 'student_starter' });
+    assert.equal(starter.limits.photo_assessments, 0);
+  });
+  test('provider gate maps the new quota keys under ai_generation', () => {
+    assert.doesNotThrow(() => assertProviderQuotaMapping('ai_generation', 'photo_assessments'));
+    assert.doesNotThrow(() => assertProviderQuotaMapping('ai_generation', 'meal_photos'));
+    assert.doesNotThrow(() => assertProviderQuotaMapping('ai_generation', 'second_opinions'));
+    assert.throws(() => assertProviderQuotaMapping('whisper', 'photo_assessments'), BillingProviderDeniedError);
+  });
+});

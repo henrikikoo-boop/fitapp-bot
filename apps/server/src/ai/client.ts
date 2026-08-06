@@ -12,9 +12,36 @@ import { metrics } from '../observability/metrics.js';
  * registrada em `ai_generations` com prompt, resposta, custo e latência.
  */
 
+export interface ChatContentPart {
+  type: 'text' | 'image_url';
+  text?: string;
+  image_url?: { url: string; detail?: 'low' | 'high' | 'auto' };
+}
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: string | readonly ChatContentPart[];
+}
+
+export interface ChatImage {
+  /** URL pública, data URL base64 ou caminho assinado do Storage. */
+  url: string;
+  detail?: 'low' | 'high' | 'auto';
+}
+
+/**
+ * Monta o `content` de uma mensagem de usuário com texto + imagens.
+ *
+ * OpenRouter fala o dialeto da OpenAI, então basta mandar as partes em array.
+ * `detail: 'low'` reduz tokens por imagem (recomendado para avaliação corporal,
+ * onde o enquadramento importa mais que a resolução).
+ */
+export function contentWithImages(text: string, images: readonly ChatImage[]): readonly ChatContentPart[] {
+  const parts: ChatContentPart[] = [
+    { type: 'text', text },
+    ...images.map((image) => ({ type: 'image_url' as const, image_url: { url: image.url, detail: image.detail ?? 'low' } })),
+  ];
+  return parts;
 }
 
 export interface CompletionResult {
@@ -25,6 +52,39 @@ export interface CompletionResult {
   costUsdMicros: number;
   latencyMs: number;
   raw: unknown;
+}
+
+/**
+ * Preço por milhão de tokens (USD) usado só para cotar antes da chamada.
+ * Sincronizar com `docs/newfeatures.md` (anexo de custos). Modelos fora da
+ * tabela cotam como `gpt-4o-mini` — pecar para o cuidado, não para o gasto.
+ */
+export const ESTIMATE_MODEL_PRICES: Readonly<Record<string, { inputPerMtok: number; outputPerMtok: number }>> = {
+  'openai/gpt-4o-mini': { inputPerMtok: 0.15, outputPerMtok: 0.6 },
+  'openai/gpt-4o': { inputPerMtok: 2.5, outputPerMtok: 10 },
+  'google/gemini-2.0-flash': { inputPerMtok: 0.1, outputPerMtok: 0.4 },
+  'google/gemini-2.5-flash': { inputPerMtok: 0.3, outputPerMtok: 2.5 },
+  'anthropic/claude-sonnet-4.6': { inputPerMtok: 3, outputPerMtok: 15 },
+  'anthropic/claude-haiku-3.5': { inputPerMtok: 0.8, outputPerMtok: 4 },
+  'openai/o4-mini': { inputPerMtok: 1.1, outputPerMtok: 4.4 },
+};
+
+const FALLBACK_ESTIMATE = ESTIMATE_MODEL_PRICES['openai/gpt-4o-mini']!;
+
+/** Estima o custo em micros de dólar de uma geração antes de chamar o modelo. */
+export function estimateCostUsdMicros(input: {
+  model?: string;
+  promptTokens: number;
+  completionTokens: number;
+}): number {
+  if (input.promptTokens < 0 || input.completionTokens < 0) {
+    throw new RangeError('token counts must be nonnegative');
+  }
+  const price = ESTIMATE_MODEL_PRICES[input.model ?? config.AI_MODEL] ?? FALLBACK_ESTIMATE;
+  const costUsd =
+    (input.promptTokens / 1_000_000) * price.inputPerMtok +
+    (input.completionTokens / 1_000_000) * price.outputPerMtok;
+  return Math.round(costUsd * 1_000_000);
 }
 
 export class AiUnavailableError extends Error {
@@ -233,11 +293,53 @@ export async function isWithinDailyBudget(): Promise<boolean> {
     return false;
   }
 
-  const spentMicros = (data ?? []).reduce(
+const spentMicros = (data ?? []).reduce(
     (sum, r) => sum + ((r as { cost_usd_micros: number | null }).cost_usd_micros ?? 0),
     0,
   );
   const allowed = spentMicros / 10_000 < config.AI_DAILY_BUDGET_CENTS;
   metrics.increment(allowed ? 'ai_quota_allowed_total' : 'ai_quota_blocked_total', { reason: allowed ? 'within_budget' : 'budget_exhausted' });
+  return allowed;
+}
+
+/**
+ * Teto de gasto de IA por aluno no mês corrente (SP timezone), o mesmo período
+ * dos buckets de cota do billing. É o guardrail financeiro que impede um plano
+ * Full (R$29,90, ~R$9 de ferramentas) de queimar a folga com avaliações por
+ * foto no modelo premium. Bloqueia apenas quando o custo real repassado pelo
+ * OpenRouter somado à estimativa pendente estourar o teto.
+ */
+export async function isWithinStudentMonthlyBudget(
+  studentId: string,
+  extraEstimateMicros = 0,
+): Promise<boolean> {
+  if (config.AI_STUDENT_MONTHLY_BUDGET_CENTS <= 0) return true;
+  if (!studentId) return false;
+
+  const startedAt = new Date();
+  const startedAtDate = new Date(startedAt.toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' }));
+  const monthStart = new Date(
+    Date.UTC(startedAtDate.getFullYear(), startedAtDate.getMonth(), 1),
+  );
+
+  const { data, error } = await db
+    .from('ai_generations')
+    .select('cost_usd_micros')
+    .eq('student_id', studentId)
+    .gte('created_at', monthStart.toISOString());
+
+  if (error) {
+    metrics.increment('ai_quota_blocked_total', { reason: 'student_budget_query_error' });
+    return false;
+  }
+
+  const spentMicros = (data ?? []).reduce(
+    (sum, r) => sum + ((r as { cost_usd_micros: number | null }).cost_usd_micros ?? 0),
+    0,
+  );
+  const allowed = spentMicros + extraEstimateMicros < config.AI_STUDENT_MONTHLY_BUDGET_CENTS * 10_000;
+  metrics.increment(allowed ? 'ai_quota_allowed_total' : 'ai_quota_blocked_total', {
+    reason: allowed ? 'student_budget_within' : 'student_budget_exhausted',
+  });
   return allowed;
 }

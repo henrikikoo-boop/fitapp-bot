@@ -6,6 +6,18 @@
 > Status: proposta — dimensões e cotas devem ser confirmadas com os números reais
 > de uso no beta (Sprint 7).
 
+## Status de execução
+
+| Sprint | Estado | O que foi entregue |
+|---|---|---|
+| 1. Fundação multimodal/mídia | ✔ **Em andamento — núcleo entregue** | Cliente de IA aceita imagens (`image_url` parts, commit `docs: anexo...` + sprint 1/2), upload de documento nos 3 adapters (Telegram multipart, WhatsApp Cloud media+send, Evolution sendMedia base64), `estimateCostUsdMicros` + tabela de preços |
+| 2. Cotas/financeiro | ✔ **Em andamento — núcleo entregue** | 3 cotas novas (`photo_assessments`, `meal_photos`, `second_opinions`) no catálogo/entitlements/gate, migração `0022` (definitions + plan quotas mensais/trial + copy do Full), teto por aluno `AI_STUDENT_MONTHLY_BUDGET_CENTS` (default US$0,36 ≈ R$2), check no preflight de dieta/treino/resumo |
+| 3. Avaliação corporal por foto | ⏳ pendente | depende de 1+2 |
+| 4. Refeição por foto + Coach IA | ⏳ pendente | |
+| 5. PDF + gamificação/hábitos | ⏳ pendente | PDF já tem canal (document nos adapters) |
+| 6. Voz + WhatsApp ativo | ⏳ pendente | |
+| 7. Filas, observabilidade e beta | ⏳ pendente | |
+
 ## Estruturação financeira (o que sustenta cada recurso)
 
 Premissa (informada): no plano **Aluno Full (R$29,90)**, ~**R$9** por assinante/mês

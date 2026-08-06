@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 export const DEFAULT_TIME_ZONE = 'America/Sao_Paulo';
-export type MeteringQuotaKey = 'whisper_minutes' | 'workouts' | 'diets' | 'interactions' | 'generations_per_active_student';
+export type MeteringQuotaKey = 'whisper_minutes' | 'workouts' | 'diets' | 'interactions' | 'generations_per_active_student' | 'photo_assessments' | 'meal_photos' | 'second_opinions';
 export type MeteringSource = 'monthly' | 'trial';
 export type MeteringScope = 'owner' | 'active_student';
 

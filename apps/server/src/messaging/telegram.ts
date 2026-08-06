@@ -46,6 +46,39 @@ async function callApi<T>(method: string, body: unknown): Promise<T> {
   return json.result as T;
 }
 
+/**
+ * Bot API exige multipart/form-data para subir arquivo. Montamos o corpo à
+ * mão para não trazer uma dependência de multipart só para isto.
+ */
+async function callUpload<T>(method: string, fields: Record<string, string>, file: { filename: string; content: Buffer; mimeType: string }): Promise<T> {
+  const boundary = `fitapp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const chunks: Buffer[] = [];
+
+  for (const [key, value] of Object.entries(fields)) {
+    chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`));
+  }
+
+  chunks.push(
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="document"; filename="${file.filename.replace(/["\\]/g, '_')}"\r\nContent-Type: ${file.mimeType}\r\n\r\n`,
+    ),
+    file.content,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  );
+
+  const response = await fetchIpv4(`${API}/bot${config.TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+    body: Buffer.concat(chunks),
+  });
+
+  const json = (await response.json()) as { ok: boolean; result?: T; description?: string };
+  if (!json.ok) {
+    throw new Error(`telegram ${method}: ${json.description ?? response.status}`);
+  }
+  return json.result as T;
+}
+
 /** Telegram aceita no máximo 8 botões por linha; 2 por linha lê melhor no celular. */
 function toInlineKeyboard(buttons: ReplyButton[]) {
   const rows: { text: string; callback_data: string }[][] = [];
@@ -82,6 +115,13 @@ export const telegramAdapter: ChannelAdapter = {
   kind: 'telegram',
 
   async send(externalId, message) {
+    if (message.document) {
+      const result = await callUpload<{ message_id: number }>('sendDocument', {
+        chat_id: externalId,
+      }, message.document);
+      return { providerMessageId: String(result.message_id) };
+    }
+
     const { text, parse_mode } = toTelegramText(message);
     const payload: Record<string, unknown> = {
       chat_id: externalId,

@@ -11,7 +11,7 @@ import { withProviderReservation } from '../billing/ai-gate.js';
 import { logger } from '../lib/logger.js';
 import { createPlan } from '../repos/plans.js';
 import {
-  AiUnavailableError, chatCompletion, isWithinDailyBudget, logGeneration, parseJsonResponse,
+  AiUnavailableError, chatCompletion, isWithinDailyBudget, isWithinStudentMonthlyBudget, logGeneration, parseJsonResponse,
 } from './client.js';
 import { parseDietOutput, parseWorkoutOutput, sanitizeDietOutput, sanitizeWorkoutOutput } from './schemas.js';
 import { recordAiEvent } from '../repos/ai-audit.js';
@@ -74,6 +74,11 @@ async function preflight(student: Student, anamnesis: Anamnesis | null) {
   if (!(await isWithinDailyBudget())) {
     throw new AiUnavailableError(
       'O limite diário de uso da IA foi atingido. Tente novamente amanhã.',
+    );
+  }
+  if (!(await isWithinStudentMonthlyBudget(student.id))) {
+    throw new AiUnavailableError(
+      'O limite mensal de custo de IA do seu plano foi atingido. Ele renova no próximo ciclo.',
     );
   }
   return verdict;
@@ -238,6 +243,11 @@ export async function generateProgressSummary(
   }
   if (!(await isWithinDailyBudget())) {
     throw new AiUnavailableError('O limite diário de uso da IA foi atingido.');
+  }
+  if (!(await isWithinStudentMonthlyBudget(opts.studentId))) {
+    throw new AiUnavailableError(
+      'O limite mensal de custo de IA do seu plano foi atingido. Ele renova no próximo ciclo.',
+    );
   }
 
   const userPrompt = buildSummaryPrompt(facts);

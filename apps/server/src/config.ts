@@ -91,6 +91,9 @@ const schema = z.object({
   VAULT_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
 
   AI_DAILY_BUDGET_CENTS: z.coerce.number().int().min(0).default(500),
+  // Teto de gasto de IA por aluno no mês corrente, em centavos de dólar.
+  // R$2/mês ≈ US$0.36 no câmbio atual; 36 cents é um bom default de segurança.
+  AI_STUDENT_MONTHLY_BUDGET_CENTS: z.coerce.number().int().min(0).default(36),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_PORTAL_RETURN_URL: z.string().url().optional(),
