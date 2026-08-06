@@ -142,5 +142,7 @@ Detalhes em **[docs/SEGURANCA.md](docs/SEGURANCA.md)**.
 | [docs/SEGURANCA.md](docs/SEGURANCA.md) | proteções, rotação de credenciais e LGPD |
 | [docs/comandos-aluno.md](docs/comandos-aluno.md) | comandos do bot para o aluno (Telegram/WhatsApp) |
 | [docs/comandos-coach.md](docs/comandos-coach.md) | comandos do bot para o coach/profissional |
-| [docs/ESTRUTURA_PASTAS.md](docs/ESTRUTURA_PASTAS.md) | organização do repositório |
+| [docs/ESTRUTURA_GERAL.md](docs/ESTRUTURA_GERAL.md) | estrutura geral das pastas (o que é cada uma) |
+| [docs/ESTRUTURA_PASTAS.md](docs/ESTRUTURA_PASTAS.md) | organização detalhada do repositório |
+| [docs/newfeatures.md](docs/newfeatures.md) | ideias de novas features para o bot |
 | [docs/operacional/PLANO_ACAO.md](docs/operacional/PLANO_ACAO.md) | plano de ação atual (bots/Stripe no ar) |
