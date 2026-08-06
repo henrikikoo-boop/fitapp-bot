@@ -19,6 +19,9 @@ import {
   todayInTimezone, upsertCheckin,
 } from '../repos/tracking.js';
 import { generateDietPlan, generateProgressSummary, generateWorkoutPlan } from '../ai/generate.js';
+import { generateBodyAssessment, type AssessmentPhoto } from '../ai/assessment.js';
+import { AiUnavailableError } from '../ai/client.js';
+import { BillingProviderDeniedError } from '../billing/ai-gate.js';
 import { nextStep, splitAnswers, stepById, progressLabel, type AnswerValue } from './anamnesis.js';
 import { db, unwrap, type Coach } from '../lib/db.js';
 import {
@@ -96,11 +99,19 @@ async function route(
     return [{ text: 'Beleza, cancelei. Manda /menu quando quiser recomeçar.', parseMode: 'plain' }];
   }
 
-  // Foto sem legenda é foto de progresso. Precisa vir antes do roteamento por
-  // texto: com `input` vazio, cairia no "não entendi" — que é como o bot se
-  // comportava e era péssimo para quem acabou de mandar uma foto do espelho.
-  if (msg.media?.kind === 'image' && !input) {
-    return handleProgressPhoto(ctx, msg);
+  // Imagem sempre olha o fluxo ativo antes: durante a avaliação por foto, a
+  // foto (com ou sem legenda) pertence ao wizard, não ao progresso.
+  if (msg.media?.kind === 'image') {
+    const photoState = await getState(msg.channel, msg.externalId);
+    if (photoState && photoState.step.startsWith('photo.assess')) {
+      return continuePhotoAssessment(
+        ctx, msg, input, photoState.step.slice('photo.assess.'.length), photoState.draft,
+      );
+    }
+    // Foto sem legenda é foto de progresso. Precisa vir antes do roteamento por
+    // texto: com `input` vazio, cairia no "não entendi" — que é como o bot se
+    // comportava e era péssimo para quem acabou de mandar uma foto do espelho.
+    if (!input) return handleProgressPhoto(ctx, msg);
   }
 
   const state = await getState(msg.channel, msg.externalId);
@@ -143,6 +154,9 @@ async function route(
 
     case lower === '/checkin' || input === 'menu:checkin':
       return startCheckin(ctx, msg);
+
+    case lower === '/avaliacao' || input === 'menu:assessment':
+      return startPhotoAssessment(ctx, msg);
 
     case lower === '/dieta' || input === 'menu:diet':
       return showPlan(ctx, 'diet');
@@ -729,6 +743,7 @@ function mainMenu(ctx: StudentContext): OutboundMessage {
     { label: '✅ Check-in', data: 'menu:checkin' },
     { label: '⚖️ Peso', data: 'menu:weight' },
     { label: '📏 Medidas', data: 'menu:measures' },
+    { label: '🤖 Avaliação por foto', data: 'menu:assessment' },
     { label: '🥗 Minha dieta', data: 'menu:diet' },
     { label: '🏋️ Meu treino', data: 'menu:workout' },
     { label: '📊 Progresso', data: 'menu:progress' },
@@ -748,6 +763,7 @@ function helpText(ctx: StudentContext): OutboundMessage {
     '/checkin — check-in do dia',
     '/peso — registrar peso',
     '/medidas — registrar medidas',
+    '/avaliacao — avaliação corporal por foto',
     '/dieta — ver sua dieta',
     '/treino — ver seu treino',
     '/progresso — seu resumo de progresso',
@@ -944,6 +960,9 @@ async function continueFlow(
   }
   if (step.startsWith('skinfold.')) {
     return continueSkinfold(ctx, msg, input, step.slice('skinfold.'.length), draft);
+  }
+  if (step.startsWith('photo.assess')) {
+    return continuePhotoAssessment(ctx, msg, input, step.slice('photo.assess.'.length), draft);
   }
 
   await clearState(msg.channel, msg.externalId);
@@ -1205,6 +1224,195 @@ async function weightFeedback(ctx: StudentContext): Promise<OutboundMessage[]> {
       parseMode: 'plain',
     },
   ];
+}
+
+// -----------------------------------------------------------------------------
+// Avaliação corporal por foto
+// -----------------------------------------------------------------------------
+
+const PHOTO_ASSESS_LABELS: Readonly<Record<string, string>> = {
+  frente: 'de frente',
+  lado: 'de lado',
+  costas: 'de costas',
+  extra: 'extra',
+};
+
+function confidenceLabel(level: 'low' | 'medium' | 'high'): string {
+  return { low: 'baixa', medium: 'média', high: 'alta' }[level];
+}
+
+/**
+ * Wizard de avaliação por foto (1 rodada/semana no plano Full).
+ *
+ * As fotos ficam no bucket privado de progresso (o mesmo das fotos de
+ * check-in), mas a avaliação é uma geração de IA: a cota `photo_assessments`
+ * só é consumida na reserva dentro de `generateBodyAssessment`, junto com o
+ * teto mensal de custo por aluno.
+ */
+async function startPhotoAssessment(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  if (ctx.student.profile === 'coached') {
+    throw new ForbiddenError(
+      'Sua avaliação é feita pelo seu professor — eu não avalio por cima disso.',
+    );
+  }
+  if (!(await canUseAi(ctx.student))) {
+    throw new ForbiddenError(
+      'A avaliação por foto faz parte do plano Assistente com IA. Manda /planos para ver como ativar.',
+    );
+  }
+  if (!features.ai) {
+    throw new DomainError('A avaliação por IA está temporariamente indisponível.');
+  }
+
+  await setState(msg.channel, msg.externalId, 'photo.assess.frente', { photos: [] });
+  return [
+    {
+      text: [
+        '📸 *Avaliação corporal por foto*',
+        '',
+        'Manda 3 fotos de corpo inteiro, com roupa justa e boa luz:',
+        '1. De frente',
+        '2. De lado',
+        '3. De costas',
+        '',
+        'Começa com a foto *de frente*:',
+      ].join('\n'),
+      parseMode: 'markdown',
+      buttons: [{ label: 'Cancelar', data: '/cancelar' }],
+    },
+  ];
+}
+
+async function continuePhotoAssessment(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  const photos = (draft.photos ?? []) as AssessmentPhoto[];
+
+  // A 4ª foto é opcional: botão encerra com as 3 obrigatórias.
+  if (
+    stepKey === 'extra' &&
+    (input === 'photo.assess:done' || ['pronto', 'done', 'pular', 'skip'].includes(input.trim().toLowerCase()))
+  ) {
+    return runPhotoAssessment(ctx, msg, photos);
+  }
+
+  if (msg.media?.kind !== 'image') {
+    return [
+      {
+        text: 'Manda como foto (câmera ou arquivo de imagem), corpo inteiro e boa luz.',
+        parseMode: 'plain',
+        buttons: stepKey === 'extra' ? [{ label: 'Pronto', data: 'photo.assess:done' }] : undefined,
+      },
+    ];
+  }
+
+  const path = await storeProgressPhoto(ctx.student.id, msg.channel, msg.media.providerId);
+  const nextPhotos = [...photos, { label: stepKey, storagePath: path }];
+
+  const next = stepKey === 'frente' ? 'lado' : stepKey === 'lado' ? 'costas' : stepKey === 'costas' ? 'extra' : null;
+  if (next) {
+    await setState(msg.channel, msg.externalId, `photo.assess.${next}`, { photos: nextPhotos });
+    if (next === 'extra') {
+      return [
+        {
+          text: '📸 Recebi. Se quiser, manda mais uma foto (ângulo livre) — ou toca em *Pronto* para eu avaliar.',
+          parseMode: 'markdown',
+          buttons: [{ label: 'Pronto', data: 'photo.assess:done' }],
+        },
+      ];
+    }
+    return [
+      {
+        text: `📸 Recebi a foto ${PHOTO_ASSESS_LABELS[stepKey] ?? ''}. Agora manda ${PHOTO_ASSESS_LABELS[next] ?? ''}:`,
+        parseMode: 'plain',
+      },
+    ];
+  }
+
+  return runPhotoAssessment(ctx, msg, nextPhotos);
+}
+
+async function runPhotoAssessment(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  photos: AssessmentPhoto[],
+): Promise<OutboundMessage[]> {
+  await clearState(msg.channel, msg.externalId);
+  if (photos.length < 2) {
+    return [
+      {
+        text: 'Preciso de pelo menos 2 fotos (frente + lado). Manda /avaliacao para recomeçar.',
+        parseMode: 'plain',
+      },
+    ];
+  }
+
+  let result;
+  try {
+    result = await generateBodyAssessment({
+      student: ctx.student,
+      anamnesis: await getLatestAnamnesis(ctx.student.id),
+      photos,
+      operationId: `${msg.channel}:${msg.externalId}:${msg.providerMessageId ?? 'assessment'}`,
+    });
+  } catch (err) {
+    if (err instanceof BillingProviderDeniedError) {
+      return [
+        {
+          text: 'Sua cota de avaliações por foto deste ciclo acabou (1 rodada/semana no plano Full). Ela renova no próximo ciclo — ou manda /planos para ver as opções.',
+          parseMode: 'plain',
+        },
+      ];
+    }
+    if (err instanceof AiUnavailableError) {
+      return [{ text: err.message, parseMode: 'plain' }];
+    }
+    throw err;
+  }
+
+  const a = result.assessment;
+  const lines = ['🤖 *Avaliação corporal (estimativa visual)*', ''];
+
+  if (a.estimatedBodyFatPct !== null) {
+    lines.push(`Percentual de gordura estimado: **${a.estimatedBodyFatPct}%**`);
+    const previous = result.previousBodyFatPct;
+    if (previous !== null) {
+      const delta = Number((a.estimatedBodyFatPct - previous).toFixed(1));
+      lines.push(`Último registro: ${previous}% (Δ ${delta > 0 ? '+' : ''}${delta} pp)`);
+    }
+    lines.push(`Confiança da estimativa: ${confidenceLabel(a.confidence)}`);
+  } else {
+    lines.push('Não consegui estimar o percentual de gordura com segurança nesta rodada.');
+  }
+
+  if (a.postureNotes) lines.push('', `Postura: ${a.postureNotes}`);
+  if (a.distributionNotes) lines.push('', `Distribuição de gordura: ${a.distributionNotes}`);
+  if (a.redFlags.length) {
+    lines.push('', '⚠️ Pontos de atenção:', ...a.redFlags.map((flag) => `• ${flag}`));
+  }
+  lines.push('', a.summary);
+
+  if (a.suspiciousPhoto || a.confidence === 'low') {
+    lines.push(
+      '',
+      '⚠️ As fotos não estavam ideais (iluminação, enquadramento ou roupa) — esta estimativa é pouco confiável. Tenta de novo com luz boa e corpo inteiro.',
+    );
+  }
+  if (result.warnings.length) {
+    lines.push('', '⚠️ Esta avaliação ficou marcada para revisão do profissional:');
+    lines.push(...result.warnings.map((w) => `• ${w}`));
+  }
+
+  lines.push('', AI_DISCLAIMER_SHORT);
+
+  return [{ text: lines.join('\n'), parseMode: 'markdown' }, mainMenu(ctx)];
 }
 
 const CHECKIN_SEQUENCE = ['diet', 'workout', 'energy', 'notes'] as const;

@@ -61,6 +61,9 @@ const schema = z.object({
   OPENROUTER_BASE_URL: z.string().url().default("https://openrouter.ai/api/v1"),
   AI_MODEL: z.string().default("tencent/hy3-preview"),
   AI_FALLBACK_MODEL: z.string().default("deepseek/deepseek-v4-pro"),
+  // Modelo de visão para avaliação corporal por foto. Precisa aceitar image_url:
+  // gpt-4o-mini por foto ≈ R$0,01 (ver anexo de custos em docs/newfeatures.md).
+  AI_PHOTO_MODEL: z.string().default("openai/gpt-4o-mini"),
   // Roteamento de provider do modelo primário (ex.: "openai/flex"). Vazio
   // (default) mantém o roteamento balanceado do OpenRouter.
   AI_MODEL_PROVIDER_ONLY: z.string().default(""),

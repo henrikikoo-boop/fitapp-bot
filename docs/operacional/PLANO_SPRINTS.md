@@ -12,7 +12,7 @@
 |---|---|---|
 | 1. Fundação multimodal/mídia | ✔ **Em andamento — núcleo entregue** | Cliente de IA aceita imagens (`image_url` parts, commit `docs: anexo...` + sprint 1/2), upload de documento nos 3 adapters (Telegram multipart, WhatsApp Cloud media+send, Evolution sendMedia base64), `estimateCostUsdMicros` + tabela de preços |
 | 2. Cotas/financeiro | ✔ **Em andamento — núcleo entregue** | 3 cotas novas (`photo_assessments`, `meal_photos`, `second_opinions`) no catálogo/entitlements/gate, migração `0022` (definitions + plan quotas mensais/trial + copy do Full), teto por aluno `AI_STUDENT_MONTHLY_BUDGET_CENTS` (default US$0,36 ≈ R$2), check no preflight de dieta/treino/resumo |
-| 3. Avaliação corporal por foto | ⏳ pendente | depende de 1+2 |
+| 3. Avaliação corporal por foto | ✔ **Núcleo entregue** | Wizard `/avaliacao` (3–4 fotos com estado no router), `aiBodyAssessmentSchema` + sanitize/validate em `ai/schemas.ts`, módulo `ai/assessment.ts` (prompt, reserva `photo_assessments`, teto mensal, log + tabela `body_assessments`), `AI_PHOTO_MODEL` (gpt-4o-mini, visão) e `chatCompletion` honrando modelo explícito |
 | 4. Refeição por foto + Coach IA | ⏳ pendente | |
 | 5. PDF + gamificação/hábitos | ⏳ pendente | PDF já tem canal (document nos adapters) |
 | 6. Voz + WhatsApp ativo | ⏳ pendente | |

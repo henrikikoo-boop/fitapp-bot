@@ -186,14 +186,19 @@ async function requestCompletion(
   };
 }
 
-/** Todas as operações usam Hy3; DeepSeek só entra quando o provedor primário
- * falha, está indisponível, limitado ou devolve resposta vazia. */
+/** Modelo explícito usado direto; para o padrão valem primário (Hy3) e
+ * fallback (DeepSeek) quando o primário falha. Uma chamada com modelo de
+ * visão explícito (avaliação corporal por foto) não desce para o fallback
+ * textual — quebraria o conteúdo da imagem. */
 export async function chatCompletion(
   messages: ChatMessage[],
   opts: { model?: string; temperature?: number; jsonMode?: boolean; maxTokens?: number; operationId?: string } = {},
 ): Promise<CompletionResult> {
   if (!config.OPENROUTER_API_KEY) {
     throw new AiUnavailableError('IA não configurada (OPENROUTER_API_KEY ausente).');
+  }
+  if (opts.model && opts.model !== config.AI_MODEL) {
+    return requestCompletion(messages, opts);
   }
   try {
     return await requestCompletion(messages, { ...opts, model: config.AI_MODEL });

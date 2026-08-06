@@ -418,6 +418,22 @@ export const aiWorkoutOutputSchema = z.object({
 });
 export type AiWorkoutOutput = z.infer<typeof aiWorkoutOutputSchema>;
 
+/**
+ * Avaliação corporal por foto (IA com visão). Por contrato, o modelo NUNCA
+ * trata isso como medição clínica: o percentual é estimativa visual e pode ser
+ * `null` quando as fotos não permitirem estimar com o mínimo de confiança.
+ */
+export const aiBodyAssessmentSchema = z.object({
+  estimated_body_fat_pct: z.number().min(3).max(60).nullable(),
+  confidence: z.enum(['low', 'medium', 'high']).default('low'),
+  suspicious_photo: z.boolean().default(false),
+  posture_notes: z.string().max(2000).optional(),
+  distribution_notes: z.string().max(2000).optional(),
+  red_flags: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
+  summary: z.string().trim().min(1).max(4000),
+});
+export type AiBodyAssessment = z.infer<typeof aiBodyAssessmentSchema>;
+
 export const aiGenerationRequestSchema = z.object({
   kind: z.enum(['diet', 'workout']),
 });
