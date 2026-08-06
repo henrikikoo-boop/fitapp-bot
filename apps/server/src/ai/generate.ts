@@ -39,7 +39,7 @@ export interface GeneratedPlanResult {
   warnings: string[];
 }
 
-type GenerationOptions = { operationId?: string; coachId?: string };
+type GenerationOptions = { operationId?: string; coachId?: string; adaptationContext?: string };
 
 async function findIdempotentPlan(studentId: string, purpose: 'diet_plan' | 'workout_plan', operationId: string): Promise<GeneratedPlanResult | null> {
   const generation = unwrapMaybe<{ id: string; guardrail_flags: string[] }>(await db.from('ai_generations')
@@ -93,7 +93,10 @@ export async function generateDietPlan(
   const am = anamnesis!;
   const targets = requireTargets(student, am);
 
-  const userPrompt = buildDietPrompt(student, am, targets, verdict.cautions);
+const basePrompt = buildDietPrompt(student, am, targets, verdict.cautions);
+  const userPrompt = opts.adaptationContext
+    ? `${basePrompt}\n\nCONTEXTO DE AJUSTE (Coach IA):\n${opts.adaptationContext}`
+    : basePrompt;
   const operationId = resolveOperationId(opts.operationId);
   const existing = await findIdempotentPlan(student.id, 'diet_plan', operationId);
   if (existing) return existing;
@@ -171,7 +174,10 @@ export async function generateWorkoutPlan(
   const verdict = await preflight(student, anamnesis);
   const am = anamnesis!;
 
-  const userPrompt = buildWorkoutPrompt(student, am, verdict.cautions);
+const baseWorkoutPrompt = buildWorkoutPrompt(student, am, verdict.cautions);
+  const userPrompt = opts.adaptationContext
+    ? `${baseWorkoutPrompt}\n\nCONTEXTO DE AJUSTE (Coach IA):\n${opts.adaptationContext}`
+    : baseWorkoutPrompt;
   const operationId = resolveOperationId(opts.operationId);
   const existing = await findIdempotentPlan(student.id, 'workout_plan', operationId);
   if (existing) return existing;

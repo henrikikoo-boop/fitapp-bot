@@ -12,6 +12,7 @@ número correspondente (ex.: `1`).
 | `/avaliacao` | Avaliação corporal por foto (3 fotos: frente, lado e costas). 1 rodada por semana no plano Full. |
 | `/refeicao` | Análise de refeição por foto: estima kcal e macros em faixas. Até 3 fotos por dia no plano Full. |
 | `/segundaopiniao` | Segunda opinião de IA sobre sua dieta ou treino ativo. Até 2 por mês no plano Full. |
+| `/ajustar` | Coach IA: nova proposta de dieta ou treino ajustada aos seus últimos registros (check-ins, peso e plano atual). Só vale após você aceitar. |
 | `/peso` | Registra o peso do dia. |
 | `/medidas` | Registra medidas corporais (antropométricas ou dobras cutâneas Pollock 7). |
 | `/dieta` | Mostra a dieta ativa (prescrita pelo seu professor). |

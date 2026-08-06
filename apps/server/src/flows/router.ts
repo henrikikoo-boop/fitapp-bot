@@ -22,6 +22,7 @@ import { generateDietPlan, generateProgressSummary, generateWorkoutPlan } from '
 import { generateBodyAssessment, type AssessmentPhoto } from '../ai/assessment.js';
 import { analyzeMealPhoto } from '../ai/meal.js';
 import { generateSecondOpinion } from '../ai/opinion.js';
+import { buildAdaptationContext } from '../ai/adaptation.js';
 import { AiUnavailableError } from '../ai/client.js';
 import { BillingProviderDeniedError } from '../billing/ai-gate.js';
 import { nextStep, splitAnswers, stepById, progressLabel, type AnswerValue } from './anamnesis.js';
@@ -168,6 +169,9 @@ async function route(
 
     case lower === '/segundaopiniao' || input === 'menu:opinion':
       return startSecondOpinion(ctx, msg);
+
+    case lower === '/ajustar' || input === 'menu:adjust':
+      return startAdjustment(ctx, msg);
 
     case lower === '/dieta' || input === 'menu:diet':
       return showPlan(ctx, 'diet');
@@ -757,6 +761,7 @@ function mainMenu(ctx: StudentContext): OutboundMessage {
     { label: '🤖 Avaliação por foto', data: 'menu:assessment' },
     { label: '🍽️ Refeição por foto', data: 'menu:meal' },
     { label: '🧠 Segunda opinião', data: 'menu:opinion' },
+    { label: '🔄 Coach IA', data: 'menu:adjust' },
     { label: '🥗 Minha dieta', data: 'menu:diet' },
     { label: '🏋️ Meu treino', data: 'menu:workout' },
     { label: '📊 Progresso', data: 'menu:progress' },
@@ -779,6 +784,7 @@ function helpText(ctx: StudentContext): OutboundMessage {
     '/avaliacao — avaliação corporal por foto',
     '/refeicao — análise de refeição por foto',
     '/segundaopiniao — segunda opinião sobre seu plano',
+    '/ajustar — Coach IA: nova proposta de dieta/treino ajustada aos seus registros',
     '/dieta — ver sua dieta',
     '/treino — ver seu treino',
     '/progresso — seu resumo de progresso',
@@ -984,6 +990,9 @@ async function continueFlow(
   }
   if (step.startsWith('opinion.')) {
     return continueSecondOpinion(ctx, msg, input, step.slice('opinion.'.length), draft);
+  }
+  if (step.startsWith('adapt.')) {
+    return continueAdjustment(ctx, msg, input, step.slice('adapt.'.length), draft);
   }
 
   await clearState(msg.channel, msg.externalId);
@@ -1658,6 +1667,135 @@ async function continueSecondOpinion(
   lines.push('', AI_DISCLAIMER_SHORT);
 
   return [{ text: lines.join('\n'), parseMode: 'markdown' }, mainMenu(ctx)];
+}
+
+// -----------------------------------------------------------------------------
+// Coach IA: ajuste adaptativo do plano
+// -----------------------------------------------------------------------------
+
+async function startAdjustment(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  if (ctx.student.profile === 'coached') {
+    throw new ForbiddenError(
+      'Seu plano é do seu professor — ajustes passam por ele.',
+    );
+  }
+  if (!(await canUseAi(ctx.student))) {
+    throw new ForbiddenError(
+      'O Coach IA faz parte do plano Assistente com IA. Manda /planos para ver como ativar.',
+    );
+  }
+  if (!features.ai) {
+    throw new DomainError('O Coach IA está temporariamente indisponível.');
+  }
+
+  await setState(msg.channel, msg.externalId, 'adapt.kind', {});
+  return [
+    {
+      text: '🧠 *Coach IA — ajuste de plano*\n\nGero uma nova proposta ajustada pelos seus últimos registros (check-ins, peso e plano atual). Nada muda até você aprovar.',
+      parseMode: 'markdown',
+      buttons: [
+        { label: '🥗 Ajustar dieta', data: 'adapt:diet' },
+        { label: '🏋️ Ajustar treino', data: 'adapt:workout' },
+      ],
+    },
+  ];
+}
+
+async function continueAdjustment(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  _draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  if (stepKey !== 'kind') {
+    await clearState(msg.channel, msg.externalId);
+    return [mainMenu(ctx)];
+  }
+
+  const kind = input === 'adapt:workout' ? 'workout' : input === 'adapt:diet' ? 'diet' : null;
+  if (!kind) {
+    return [
+      {
+        text: 'Escolhe uma das opções: dieta ou treino.',
+        parseMode: 'plain',
+        buttons: [
+          { label: '🥗 Ajustar dieta', data: 'adapt:diet' },
+          { label: '🏋️ Ajustar treino', data: 'adapt:workout' },
+        ],
+      },
+    ];
+  }
+  await clearState(msg.channel, msg.externalId);
+
+  const operationId = `${msg.channel}:${msg.externalId}:${msg.providerMessageId ?? 'adjust'}`;
+  const anamnesis = await getLatestAnamnesis(ctx.student.id);
+  const currentPlan = await getActivePlan(ctx.student.id, kind);
+  const adaptationContext = buildAdaptationContext({
+    student: ctx.student,
+    anamnesis,
+    kind,
+    currentPlan,
+    checkins: await listCheckins(ctx.student.id, 14),
+    measurements: await listMeasurements(ctx.student.id, 2),
+  });
+
+  let result;
+  try {
+    result =
+      kind === 'diet'
+        ? await generateDietPlan(ctx.student, anamnesis, { operationId, adaptationContext })
+        : await generateWorkoutPlan(ctx.student, anamnesis, { operationId, adaptationContext });
+  } catch (err) {
+    if (err instanceof BillingProviderDeniedError) {
+      return [
+        {
+          text: 'A cota de geração de planos do seu plano acabou neste ciclo. Ela renova no próximo — ou manda /planos para ver as opções.',
+          parseMode: 'plain',
+        },
+      ];
+    }
+    if (err instanceof AiUnavailableError) {
+      return [{ text: err.message, parseMode: 'plain' }];
+    }
+    throw err;
+  }
+
+  const body = kind === 'diet' ? formatDietPlan(result.plan) : formatWorkoutPlan(result.plan);
+  const header = currentPlan
+    ? 'Ajustei a proposta com base no seu plano atual e nos últimos registros:'
+    : 'Você não tinha plano ativo — montei um do zero com o seu contexto:';
+
+  const messages: OutboundMessage[] = [
+    {
+      text: `🧠 *Coach IA* — ${header}\n\n${body}`,
+      parseMode: 'markdown',
+    },
+  ];
+
+  if (result.warnings.length) {
+    messages.push({
+      text:
+        '⚠️ Revisei a proposta e encontrei pontos fora do esperado:\n' +
+        result.warnings.map((w) => `• ${w}`).join('\n') +
+        '\n\nRecomendo validar com um profissional antes de seguir.',
+      parseMode: 'plain',
+    });
+  }
+
+  messages.push({
+    text: `${AI_DISCLAIMER}\n\nQuer adotar esta proposta como seu plano atual?`,
+    parseMode: 'markdown',
+    buttons: [
+      { label: 'Li e aceito', data: `plan:accept:${result.plan.id}` },
+      { label: 'Descartar', data: 'menu:main' },
+    ],
+  });
+
+  return messages;
 }
 
 const CHECKIN_SEQUENCE = ['diet', 'workout', 'energy', 'notes'] as const;
