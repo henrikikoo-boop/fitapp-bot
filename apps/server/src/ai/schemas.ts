@@ -2,10 +2,12 @@ import {
   aiBodyAssessmentSchema,
   aiDietOutputSchema,
   aiMealPhotoSchema,
+  aiSecondOpinionSchema,
   aiWorkoutOutputSchema,
   type AiBodyAssessment,
   type AiDietOutput,
   type AiMealPhoto,
+  type AiSecondOpinion,
   type AiWorkoutOutput,
 } from '@fitapp/contracts';
 
@@ -158,5 +160,37 @@ export function validateMealPhoto(assessment: ReturnType<typeof sanitizeMealPhot
   }
   if (assessment.estimatedCalories.hi > 4000) warnings.push('calorias fora da faixa plausível para uma refeição');
   return warnings;
+}
+
+export function parseSecondOpinionOutput(value: unknown): AiSecondOpinion {
+  return aiSecondOpinionSchema.parse(value);
+}
+
+export type SanitizedSecondOpinion = ReturnType<typeof sanitizeSecondOpinionOutput>;
+
+/** Normaliza a 2ª opinião para persistência/resposta (trim + máximos). */
+export function sanitizeSecondOpinionOutput(output: AiSecondOpinion): {
+  overall: AiSecondOpinion['overall_assessment'];
+  strengths: string[];
+  concerns: string[];
+  suggestedAdjustments: string[];
+  summary: string;
+} {
+  return {
+    overall: output.overall_assessment,
+    strengths: output.strengths.slice(0, 8),
+    concerns: output.concerns.slice(0, 8),
+    suggestedAdjustments: output.suggested_adjustments.slice(0, 8),
+    summary: output.summary.trim(),
+  };
+}
+
+/**
+ * Guardrails da 2ª opinião: avaliação "preocupante" nunca chega ao aluno como
+ * fato — vai para revisão do profissional.
+ */
+export function validateSecondOpinion(assessment: ReturnType<typeof sanitizeSecondOpinionOutput>): string[] {
+  if (assessment.overall !== 'concerning') return [];
+  return ['avaliação "preocupante": precisa revisão profissional antes de aparecer como veredito'];
 }
 

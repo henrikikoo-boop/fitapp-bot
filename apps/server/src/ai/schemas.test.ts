@@ -7,9 +7,12 @@ import {
   parseMealPhotoOutput,
   sanitizeMealPhotoOutput,
   validateMealPhoto,
+  parseSecondOpinionOutput,
+  sanitizeSecondOpinionOutput,
+  validateSecondOpinion,
   type SanitizedBodyAssessment,
 } from './schemas.js';
-import type { AiBodyAssessment, AiMealPhoto } from '@fitapp/contracts';
+import type { AiBodyAssessment, AiMealPhoto, AiSecondOpinion } from '@fitapp/contracts';
 
 const base: AiBodyAssessment = {
   estimated_body_fat_pct: 22.4,
@@ -131,5 +134,43 @@ describe('refeição por foto', () => {
     assert.ok(warnings.some((w) => /ambígua|esclarecimento/.test(w)));
     assert.ok(warnings.some((w) => /moderação/.test(w)));
     assert.ok(warnings.some((w) => /confiança baixa/.test(w)));
+  });
+});
+
+const opinionBase: AiSecondOpinion = {
+  overall_assessment: 'on_track',
+  strengths: ['Volume de proteína adequado ao objetivo'],
+  concerns: [],
+  suggested_adjustments: [],
+  summary: 'Plano adequado; manter a rotina.',
+};
+
+describe('segunda opinião', () => {
+  test('parse aceita veredito on_track sem nada a ajustar', () => {
+    const value = parseSecondOpinionOutput(opinionBase);
+    assert.equal(value.overall_assessment, 'on_track');
+    assert.deepEqual(value.concerns, []);
+  });
+
+  test('parse rejeita veredito fora do contrato', () => {
+    assert.throws(() => parseSecondOpinionOutput({ ...opinionBase, overall_assessment: 'perfect' }));
+    assert.throws(() => parseSecondOpinionOutput({ ...opinionBase, summary: '' }));
+  });
+
+  test('sanitize mantém só o que o coach/aluno viu e capa listas', () => {
+    const clean = sanitizeSecondOpinionOutput({
+      ...opinionBase,
+      overall_assessment: 'needs_tweaks',
+      concerns: Array.from({ length: 12 }, (_, i) => `ponto ${i}`),
+    });
+    assert.equal(clean.overall, 'needs_tweaks');
+    assert.equal(clean.concerns.length, 8);
+  });
+
+  test('validate bloqueia "concerning" para revisão humana', () => {
+    assert.deepEqual(validateSecondOpinion(sanitizeSecondOpinionOutput(opinionBase)), []);
+    const concerning = sanitizeSecondOpinionOutput({ ...opinionBase, overall_assessment: 'concerning' });
+    const warnings = validateSecondOpinion(concerning);
+    assert.ok(warnings.some((w) => /revis[ãa]o profissional/.test(w)));
   });
 });

@@ -21,6 +21,7 @@ import {
 import { generateDietPlan, generateProgressSummary, generateWorkoutPlan } from '../ai/generate.js';
 import { generateBodyAssessment, type AssessmentPhoto } from '../ai/assessment.js';
 import { analyzeMealPhoto } from '../ai/meal.js';
+import { generateSecondOpinion } from '../ai/opinion.js';
 import { AiUnavailableError } from '../ai/client.js';
 import { BillingProviderDeniedError } from '../billing/ai-gate.js';
 import { nextStep, splitAnswers, stepById, progressLabel, type AnswerValue } from './anamnesis.js';
@@ -164,6 +165,9 @@ async function route(
 
     case lower === '/refeicao' || input === 'menu:meal':
       return startMealPhoto(ctx, msg);
+
+    case lower === '/segundaopiniao' || input === 'menu:opinion':
+      return startSecondOpinion(ctx, msg);
 
     case lower === '/dieta' || input === 'menu:diet':
       return showPlan(ctx, 'diet');
@@ -752,6 +756,7 @@ function mainMenu(ctx: StudentContext): OutboundMessage {
     { label: '📏 Medidas', data: 'menu:measures' },
     { label: '🤖 Avaliação por foto', data: 'menu:assessment' },
     { label: '🍽️ Refeição por foto', data: 'menu:meal' },
+    { label: '🧠 Segunda opinião', data: 'menu:opinion' },
     { label: '🥗 Minha dieta', data: 'menu:diet' },
     { label: '🏋️ Meu treino', data: 'menu:workout' },
     { label: '📊 Progresso', data: 'menu:progress' },
@@ -773,6 +778,7 @@ function helpText(ctx: StudentContext): OutboundMessage {
     '/medidas — registrar medidas',
     '/avaliacao — avaliação corporal por foto',
     '/refeicao — análise de refeição por foto',
+    '/segundaopiniao — segunda opinião sobre seu plano',
     '/dieta — ver sua dieta',
     '/treino — ver seu treino',
     '/progresso — seu resumo de progresso',
@@ -975,6 +981,9 @@ async function continueFlow(
   }
   if (step.startsWith('meal.')) {
     return continueMealPhoto(ctx, msg);
+  }
+  if (step.startsWith('opinion.')) {
+    return continueSecondOpinion(ctx, msg, input, step.slice('opinion.'.length), draft);
   }
 
   await clearState(msg.channel, msg.externalId);
@@ -1514,6 +1523,138 @@ async function continueMealPhoto(ctx: StudentContext, msg: InboundMessage): Prom
     lines.push('', '⚠️ ' + result.warnings.join('; ') + '.');
   }
 
+  lines.push('', AI_DISCLAIMER_SHORT);
+
+  return [{ text: lines.join('\n'), parseMode: 'markdown' }, mainMenu(ctx)];
+}
+
+// -----------------------------------------------------------------------------
+// Segunda opinião de IA
+// -----------------------------------------------------------------------------
+
+async function startSecondOpinion(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  if (ctx.student.profile === 'coached') {
+    throw new ForbiddenError(
+      'Seu plano é do seu professor — para uma segunda opinião, fale com ele.',
+    );
+  }
+  if (!(await canUseAi(ctx.student))) {
+    throw new ForbiddenError(
+      'A segunda opinião faz parte do plano Assistente com IA. Manda /planos para ver como ativar.',
+    );
+  }
+  if (!features.ai) {
+    throw new DomainError('A IA está temporariamente indisponível.');
+  }
+
+  await setState(msg.channel, msg.externalId, 'opinion.kind', {});
+  return [
+    {
+      text: '🧠 *Segunda opinião*\n\nUma revisão crítica do seu plano atual com base na anamnese e nos seus últimos check-ins (até 2 por mês no plano Full).',
+      parseMode: 'markdown',
+      buttons: [
+        { label: '🥗 Dieta', data: 'opinion:diet' },
+        { label: '🏋️ Treino', data: 'opinion:workout' },
+      ],
+    },
+  ];
+}
+
+function overallLabel(overall: 'on_track' | 'needs_tweaks' | 'concerning'): string {
+  return {
+    on_track: '🟢 Plano alinhado com o seu contexto atual.',
+    needs_tweaks: '🟡 Plano ok, mas merece pequenos ajustes.',
+    concerning: '🔴 Plano merece revisão de um profissional antes de você seguir.',
+  }[overall];
+}
+
+async function continueSecondOpinion(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  _draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  if (stepKey !== 'kind') {
+    await clearState(msg.channel, msg.externalId);
+    return [mainMenu(ctx)];
+  }
+
+  const kind = input === 'opinion:workout' ? 'workout' : input === 'opinion:diet' ? 'diet' : null;
+  if (!kind) {
+    return [
+      {
+        text: 'Escolhe uma das opções: dieta ou treino.',
+        parseMode: 'plain',
+        buttons: [
+          { label: '🥗 Dieta', data: 'opinion:diet' },
+          { label: '🏋️ Treino', data: 'opinion:workout' },
+        ],
+      },
+    ];
+  }
+  await clearState(msg.channel, msg.externalId);
+
+  const plan = await getActivePlan(ctx.student.id, kind);
+  if (!plan) {
+    return [
+      {
+        text:
+          kind === 'diet'
+            ? 'Você ainda não tem uma dieta ativa para revisar. Gera uma com /dieta primeiro.'
+            : 'Você ainda não tem um treino ativo para revisar. Gera um com /treino primeiro.',
+        parseMode: 'plain',
+      },
+    ];
+  }
+
+  let result;
+  try {
+    result = await generateSecondOpinion({
+      student: ctx.student,
+      anamnesis: await getLatestAnamnesis(ctx.student.id),
+      plan,
+      kind,
+      recentCheckins: await listCheckins(ctx.student.id, 14),
+      operationId: `${msg.channel}:${msg.externalId}:${msg.providerMessageId ?? 'opinion'}`,
+    });
+  } catch (err) {
+    if (err instanceof BillingProviderDeniedError) {
+      return [
+        {
+          text: 'Sua cota de segundas opiniões deste mês acabou (2 por mês no plano Full). Ela renova no próximo ciclo.',
+          parseMode: 'plain',
+        },
+      ];
+    }
+    if (err instanceof AiUnavailableError) {
+      return [{ text: err.message, parseMode: 'plain' }];
+    }
+    throw err;
+  }
+
+  const o = result.opinion;
+  const lines = [
+    `🧠 *Segunda opinião — ${kind === 'diet' ? 'dieta' : 'treino'}*`,
+    '',
+    overallLabel(o.overall),
+  ];
+  if (o.strengths.length) {
+    lines.push('', '✅ *O que está sólido:*', ...o.strengths.map((s) => `• ${s}`));
+  }
+  if (o.concerns.length) {
+    lines.push('', '⚠️ *Pontos de atenção:*', ...o.concerns.map((s) => `• ${s}`));
+  }
+  if (o.suggestedAdjustments.length) {
+    lines.push('', '💡 *Ajustes para conversar com um profissional:*', ...o.suggestedAdjustments.map((s) => `• ${s}`));
+  }
+  lines.push('', o.summary);
+  if (result.warnings.length) {
+    lines.push('', '⚠️ ' + result.warnings.join(' '));
+  }
   lines.push('', AI_DISCLAIMER_SHORT);
 
   return [{ text: lines.join('\n'), parseMode: 'markdown' }, mainMenu(ctx)];

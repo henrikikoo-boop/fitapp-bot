@@ -460,6 +460,20 @@ export const aiMealPhotoSchema = z.object({
 });
 export type AiMealPhoto = z.infer<typeof aiMealPhotoSchema>;
 
+/**
+ * Segunda opinião de IA sobre o plano ativo (dieta ou treino). A IA NUNCA
+ * substitui o profissional: serve como camada extra de checagem, e qualquer
+ * avaliação "preocupante" vai para revisão humana.
+ */
+export const aiSecondOpinionSchema = z.object({
+  overall_assessment: z.enum(['on_track', 'needs_tweaks', 'concerning']),
+  strengths: z.array(z.string().trim().min(1).max(400)).max(8).default([]),
+  concerns: z.array(z.string().trim().min(1).max(400)).max(8).default([]),
+  suggested_adjustments: z.array(z.string().trim().min(1).max(400)).max(8).default([]),
+  summary: z.string().trim().min(1).max(4000),
+});
+export type AiSecondOpinion = z.infer<typeof aiSecondOpinionSchema>;
+
 export const aiGenerationRequestSchema = z.object({
   kind: z.enum(['diet', 'workout']),
 });
