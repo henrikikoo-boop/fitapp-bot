@@ -49,4 +49,50 @@ export function registerFinanceRoutes(api: FastifyInstance): void {
       return { entries: unwrap<Record<string, unknown>[]>(await db.from('billing_ledger_entries').select('id, entry_type, amount_cents, currency, stripe_object_id, created_at, order_id').eq('coach_id', request.coach!.id).order('created_at', { ascending: false }).limit(300)) };
     } catch (err) { return sendError(reply, err); }
   });
+
+  api.get('/finance/ai-costs', async (request: AuthenticatedRequest, reply) => {
+    try {
+      const coachId = request.coach!.id;
+      const students = await listStudentsOfCoach(coachId);
+      const ids = students.map((student) => student.id);
+      const nameById = new Map(students.map((student) => [student.id, student.full_name]));
+      const since = new Date(Date.now() - 90 * 86_400_000).toISOString();
+      const rows = unwrap<Array<{ student_id: string | null; purpose: string | null; cost_usd_micros: number | null; created_at: string }>>(
+        await db
+          .from('ai_generations')
+          .select('student_id, purpose, cost_usd_micros, created_at')
+          .or(ids.length ? `coach_id.eq.${coachId},student_id.in.(${ids.join(',')})` : `coach_id.eq.${coachId}`)
+          .gte('created_at', since),
+      );
+
+      const monthly = new Map<string, { usdMicros: number; generations: number }>();
+      const byStudent = new Map<string, { usdMicros: number; generations: number }>();
+      const byPurpose = new Map<string, { usdMicros: number; generations: number }>();
+      const bump = (bucket: Map<string, { usdMicros: number; generations: number }>, key: string, cost: number) => {
+        const current = bucket.get(key) ?? { usdMicros: 0, generations: 0 };
+        current.usdMicros += cost;
+        current.generations += 1;
+        bucket.set(key, current);
+      };
+      for (const row of rows) {
+        const cost = row.cost_usd_micros ?? 0;
+        bump(monthly, row.created_at.slice(0, 7), cost);
+        if (row.student_id) bump(byStudent, row.student_id, cost);
+        bump(byPurpose, row.purpose || 'outro', cost);
+      }
+      const list = (bucket: Map<string, { usdMicros: number; generations: number }>) =>
+        [...bucket.entries()].map(([key, value]) => ({ key, ...value })).sort((a, b) => (a.key > b.key ? -1 : 1));
+
+      return {
+        currency: 'usd',
+        sinceDays: 90,
+        totalUsdMicros: rows.reduce((sum, row) => sum + (row.cost_usd_micros ?? 0), 0),
+        byMonth: list(monthly),
+        byStudent: byStudent.size
+          ? [...byStudent.entries()].map(([id, value]) => ({ student_id: id, student_name: nameById.get(id) ?? null, ...value })).sort((a, b) => b.usdMicros - a.usdMicros)
+          : [],
+        byPurpose: list(byPurpose),
+      };
+    } catch (err) { return sendError(reply, err); }
+  });
 }

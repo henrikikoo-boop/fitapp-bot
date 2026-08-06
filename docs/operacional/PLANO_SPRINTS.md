@@ -16,7 +16,7 @@
 | 4. Refeição por foto + Coach IA | ✔ **Entregue (núcleo)** | `/refeicao` (faixas de kcal/macros, cota `meal_photos` 3/dia), `/segundaopiniao` (veredito "concerning" vai para revisão humana), `/ajustar` (Coach IA: proposta adaptada a check-ins/peso, aceite manual) — migrações `0024` e `0025` |
 | 5. PDF + gamificação/hábitos | ⏳ **Em andamento — núcleo entregue** | `/relatorio` (PDF zero-dependência em `domain/pdf-report.ts`, via `document` nos dois canais; dados: peso, medidas, % gordura, streaks), `/habitos` com streaks de check-in/treino/água (`computeHabitStreaks`), lembretes de check-in já existentes (job agendado) |
 | 6. Voz + WhatsApp ativo | ✔ **Em andamento — núcleo entregue** | Áudio no router: `downloadMedia` → `withWhisperReservation` → transcrição e roteio como texto; `durationSeconds` no tipo InboundMessage e no adapter do Telegram; WhatsApp por Evolution/Cloud API com envio de documento já implementado |
-| 7. Filas, observabilidade e beta | ⏳ pendente | BullMQ opt-in (`jobs/queue.ts`), adapter operacional e de snapshot já existem; falta medir custo real de IA e dashboard |
+| 7. Filas, observabilidade e beta | ✔ **Em andamento — núcleo entregue** | BullMQ opt-in (`jobs/queue.ts`), adapters operacional e de snapshot já existentes; `GET /api/finance/ai-costs` (custo de IA por aluno/mês/purpose, `ai_generations.cost_usd_micros`); dataset de avaliações + eval automatizado (`ai/eval-dataset.ts` + runner em CI, sem chamada de IA); falta medir custo real no beta e calibrar cotas |
 
 ## Estruturação financeira (o que sustenta cada recurso)
 

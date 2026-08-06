@@ -26,6 +26,7 @@ describe('API resource route composition', () => {
       { method: 'GET' as const, url: '/api/agenda' },
       { method: 'GET' as const, url: '/api/reports/advanced' },
       { method: 'GET' as const, url: '/api/finance/summary' },
+      { method: 'GET' as const, url: '/api/finance/ai-costs' },
     ]) {
       assert.equal(app.hasRoute(route), true, `missing route ${route.method} ${route.url}`);
     }
