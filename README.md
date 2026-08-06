@@ -146,3 +146,4 @@ Detalhes em **[docs/SEGURANCA.md](docs/SEGURANCA.md)**.
 | [docs/ESTRUTURA_PASTAS.md](docs/ESTRUTURA_PASTAS.md) | organização detalhada do repositório |
 | [docs/newfeatures.md](docs/newfeatures.md) | ideias de novas features para o bot |
 | [docs/operacional/PLANO_ACAO.md](docs/operacional/PLANO_ACAO.md) | plano de ação atual (bots/Stripe no ar) |
+| [docs/operacional/PLANO_SPRINTS.md](docs/operacional/PLANO_SPRINTS.md) | plano de sprints (features novas + cotas/custos IA) |
