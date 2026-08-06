@@ -4,8 +4,14 @@
   "private": true,
   "description": "Bot multifuncional (Telegram + WhatsApp) e painel web para coaches",
   "workspaces": [
+    "packages/contracts",
+    "packages/domain-core",
+    "packages/sdk",
+    "packages/mobile-core",
     "apps/server",
-    "apps/web"
+    "apps/web",
+    "apps/mobile-student",
+    "apps/mobile-coach"
   ],
   "engines": {
     "node": ">=20.9.0"
@@ -15,9 +21,12 @@
     "dev:web": "npm run dev --workspace apps/web",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspace apps/server",
+    "test": "npm run test --workspaces --if-present",
     "db:push": "node scripts/db-push.mjs",
     "db:seed": "node scripts/db-push.mjs --seed"
   },
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
 }

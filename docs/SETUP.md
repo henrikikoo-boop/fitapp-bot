@@ -122,11 +122,13 @@ medidas - Registrar medidas
 dieta - Ver minha dieta
 treino - Ver meu treino
 progresso - Meu progresso
+resumo - Resumo do progresso por IA
 anamnese - Refazer anamnese
 perfil - Meus dados cadastrais
 planos - Ver e assinar planos
 assinatura - Faturas, cartao e cancelamento
 convite - Entrar com código de um professor
+vincular - Vincular o chat ao perfil do profissional
 ajuda - Ajuda
 apagar - Excluir meus dados
 ```
@@ -209,6 +211,37 @@ stripe trigger checkout.session.completed
 > respeita esse limite e não envia o que seria rejeitado — mas para lembretes
 > fora da janela é preciso cadastrar e aprovar um template na Meta.
 
+### WhatsApp (Evolution API — via Docker)
+
+Alternativa ao provedor oficial da Meta, sem aprovação: roda a Evolution API em
+container com o WhatsApp Web do número. É o caminho usado na produção atual
+(antes das credenciais Meta). Depende do perfil `evolution` do Compose:
+
+```bash
+docker compose --profile evolution up -d --build   # sobe evolution + postgres-evolution
+```
+
+Variáveis no `.env`:
+
+```
+WHATSAPP_PROVIDER=evolution
+EVOLUTION_API_URL=http://evolution:8080
+EVOLUTION_API_KEY=...
+EVOLUTION_INSTANCE=ascenda
+EVOLUTION_SERVER_URL=https://seudominio.com.br
+EVOLUTION_DATABASE_URL=postgresql://evolution:SENHA@postgres-evolution:5432/evolution
+EVOLUTION_WEBHOOK_SECRET=...
+```
+
+Depois de subir, criar a instância, parear o QR do WhatsApp Web e apontar o
+webhook da instância para `https://seudominio.com.br/webhooks/evolution`
+(aceita o `apikey` do envelope ou o `EVOLUTION_WEBHOOK_SECRET` custom). O passo
+a passo completo está em `docs/operacional/PLANO_ACAO.md` (Fase 3).
+
+> **Estado atual:** na produção o container da Evolution está de pé, mas o
+> servidor ainda reporta `evolution:false` no boot — o WhatsApp **não** está
+> recebendo/respondendo mensagens. A ativação é pendência do plano (Fase 3).
+
 ---
 
 ## 3. Publicar no VPS
@@ -259,9 +292,9 @@ systemctl reload sshd
 ## 4. Verificação automática do banco
 
 Antes de testar na mão, dá para validar o esquema inteiro contra um Postgres
-de verdade. Estes testes aplicam as três migrações do zero e conferem o que
-mais importa: as restrições de integridade, as políticas de acesso e a função
-de exclusão de dados.
+de verdade. Estes testes aplicam as 21 migrações do zero e conferem o que mais
+importa: as restrições de integridade, as políticas de acesso e a função de
+exclusão de dados.
 
 ```bash
 # Contra um Postgres local (qualquer um serve — é descartável)

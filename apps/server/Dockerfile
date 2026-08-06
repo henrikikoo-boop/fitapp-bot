@@ -8,12 +8,27 @@ WORKDIR /app
 # Copia só os manifests primeiro: a camada de dependências só é reconstruída
 # quando o package.json muda, não a cada alteração de código.
 COPY package.json package-lock.json ./
+COPY packages/contracts/package.json packages/contracts/
+COPY packages/domain-core/package.json packages/domain-core/
+COPY packages/sdk/package.json packages/sdk/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
+COPY apps/server ./apps/server
+COPY packages/contracts ./packages/contracts
+COPY packages/domain-core ./packages/domain-core
+COPY packages/sdk ./packages/sdk
 
 RUN npm ci --workspace apps/server --include-workspace-root
 
-COPY apps/server ./apps/server
+# npm ci scoped to the server does not always materialize private workspace
+# links in the legacy builder. Create the links explicitly before TypeScript
+# resolves the shared packages.
+RUN mkdir -p node_modules/@fitapp \
+  && ln -sfn /app/packages/contracts node_modules/@fitapp/contracts \
+  && ln -sfn /app/packages/domain-core node_modules/@fitapp/domain-core \
+  && ln -sfn /app/packages/sdk node_modules/@fitapp/sdk
+
+RUN npm run build --workspace packages/contracts --workspace packages/domain-core --workspace packages/sdk
 RUN npm run build --workspace apps/server
 
 # Reinstala só produção, descartando tsx/typescript da imagem final.
@@ -32,10 +47,17 @@ RUN addgroup -g 1001 app && adduser -u 1001 -G app -s /bin/sh -D app
 # apps/server/node_modules normalmente não existe.
 COPY --from=build --chown=app:app /app/node_modules ./node_modules
 COPY --from=build --chown=app:app /app/package.json ./
+COPY --from=build --chown=app:app /app/packages/contracts ./packages/contracts
+COPY --from=build --chown=app:app /app/packages/domain-core ./packages/domain-core
+COPY --from=build --chown=app:app /app/packages/sdk ./packages/sdk
 COPY --from=build --chown=app:app /app/apps/server/dist ./apps/server/dist
 COPY --from=build --chown=app:app /app/apps/server/package.json ./apps/server/
 COPY --chown=app:app db ./db
 COPY --chown=app:app scripts ./scripts
+RUN mkdir -p node_modules/@fitapp \
+  && ln -sfn /app/packages/contracts node_modules/@fitapp/contracts \
+  && ln -sfn /app/packages/domain-core node_modules/@fitapp/domain-core \
+  && ln -sfn /app/packages/sdk node_modules/@fitapp/sdk
 
 USER app
 EXPOSE 3000

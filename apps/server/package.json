@@ -9,11 +9,13 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --env-file=.env.test --test --import tsx \"src/**/*.test.ts\""
+    "test": "NODE_ENV=test node --env-file-if-exists=.env.test --test --import tsx \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
+    "bullmq": "^5.81.3",
     "dotenv": "^16.4.5",
+    "drizzle-orm": "^0.36.4",
     "fastify": "^4.28.1",
     "pg": "^8.22.0",
     "pino": "^9.4.0",

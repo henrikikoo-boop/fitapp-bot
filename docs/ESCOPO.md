@@ -41,11 +41,11 @@ O alicerce sobre o qual todo o resto é construído.
 | Ambiente de testes que sobe com um comando | ✅ |
 | Instalação automatizada por script (setup + doctor) | ✅ |
 | Criação do primeiro coach por um comando só | ✅ |
-| 134 testes automatizados, incluindo integração com banco real | ✅ |
+| 182 testes automatizados (43 suítes), incluindo integração com banco real | ✅ |
 
-**Como conferir:** `npm test` — a suíte roda em cerca de 1 segundo e valida
-regras de segurança da IA, cálculos nutricionais, validação de respostas,
-agendamento por fuso horário e assinatura dos webhooks.
+**Como conferir:** `npm test` — a suíte valida regras de segurança da IA,
+cálculos nutricionais, validação de respostas, agendamento por fuso horário e
+assinatura dos webhooks.
 
 ---
 
@@ -140,32 +140,42 @@ modelo de linguagem erra conta, e essa parte não pode errar.
 | Área financeira no painel (recebido no mês, no total, falhas) | ✅ |
 | Histórico de cobranças com link para o recibo | ✅ |
 | Proteção contra cobrança processada em duplicidade | ✅ |
-| Produtos configurados (Básico R$ 29,90 · IA R$ 49,90 · Coach) | ✅ |
+| Catálogo comercial no painel (aluno × profissional, com limites de uso) | ✅ |
 
-Os valores no arquivo de configuração são sugestões — mude à vontade.
+Valores atuais do catálogo (em `apps/server/src/billing/catalog.ts`):
+
+| Plano | Preço | Para quem |
+|---|---|---|
+| Aluno Starter | R$ 19,90/mês | aluno avulso, sem IA |
+| Aluno Full | R$ 29,90/mês | aluno avulso com IA (7 dias grátis) |
+| Profissional Starter | R$ 49,90/mês | coach com 10 gerações de IA por aluno |
+| Profissional Growth | R$ 119,90/mês | coach com mais limites (600 min áudio) |
+| Profissional TOP | R$ 189,90/mês | coach completo (7 dias grátis) |
+
+> Os valores são sugestões — mude à vontade. O bot `/planos` ainda usa a tabela
+> `products` (preços legados do seed); a unificação do catálogo é pendência do
+> `docs/operacional/PLANO_ACAO.md` (Fase 2.8).
 
 ---
 
-### Etapa 6 — Segunda plataforma e entrega 🔶 pronta, aguardando ativação
+### Etapa 6 — Segunda plataforma e entrega 🟡 em produção parcial
 
 | Entregável | Situação |
 |---|---|
-| Bot no Telegram | ✅ pronto |
+| Bot no Telegram | ✅ **no ar** (webhook ativo em produção) |
 | Bot no WhatsApp (API oficial da Meta) | ✅ código pronto |
+| WhatsApp via Evolution API (Docker) | 🔶 container de pé, servidor ainda com `evolution:false` |
 | Validação de assinatura dos webhooks | ✅ |
 | Tratamento da janela de 24h do WhatsApp | ✅ |
-| Publicação em servidor com HTTPS automático | ✅ |
-| Manual de uso | ✅ |
-| **Ativação do WhatsApp com número real** | 🔶 depende da aprovação da Meta |
+| Publicação em servidor com HTTPS automático | ✅ (`app.rafiqueai.com.br`) |
+| Manuals de uso (aluno e coach) | ✅ `docs/comandos-aluno.md` e `docs/comandos-coach.md` |
+| **Ativação do WhatsApp com número real** | 🔶 pendente (Meta: aprovação; Evolution: ativar no servidor) |
 
-O WhatsApp está implementado e só precisa das credenciais da Meta. O processo
-de aprovação da conta Business é do lado deles e costuma levar de alguns dias a
-duas semanas — é o único item do projeto cujo prazo não está nas nossas mãos.
-
-**Por isso a recomendação de começar pelo Telegram:** ele entra no ar hoje, você
-valida o produto com alunos reais, e o WhatsApp entra depois sem nenhuma
-reescrita. O código de regras de negócio é o mesmo para os dois; só o "tradutor"
-de cada plataforma muda.
+O WhatsApp está implementado nos dois caminhos (Meta e Evolution). A ativação
+com número real é a pendência que resta — a Meta depende da aprovação da conta
+Business; a Evolution (sem aprovação) só precisa ser ligada no servidor
+(`docs/operacional/PLANO_ACAO.md`, Fase 3). O código de regras de negócio é o
+mesmo para os dois; só o "tradutor" de cada plataforma muda.
 
 ---
 
@@ -175,10 +185,10 @@ de cada plataforma muda.
 |---|---|---|
 | VPS (Hostinger) | já contratado | ✅ você tem |
 | Supabase (banco de dados) | grátis para começar | ✅ você tem |
-| Bot do Telegram | grátis | ✅ criado |
+| Bot do Telegram | grátis | ✅ criado e ativo |
 | Chave de IA (OpenRouter) | pago por uso, ~US$ 5/mês no início | ✅ você tem |
 | Stripe verificado | taxa por transação | ✅ você tem |
-| Domínio | ~R$ 40/ano | pendente |
+| Domínio | ~R$ 40/ano | ✅ `app.rafiqueai.com.br` ativo |
 | WhatsApp Business API | por conversa | pendente (aprovação Meta) |
 
 **Sobre o Vercel:** não é mais necessário. O painel roda no próprio VPS junto
@@ -190,31 +200,22 @@ para dar problema, e uma conta a menos para pagar.
 
 ## O que ainda falta para entrar no ar
 
-Automatizei o máximo possível para que sobrasse quase nada de trabalho manual.
-O que era "clicar em quatro painéis e copiar identificadores" virou isto:
+O sistema já está **no ar** em `app.rafiqueai.com.br`: Telegram, IA (OpenRouter)
+e Stripe ativos. Restam as pendências do
+[`docs/operacional/PLANO_ACAO.md`](docs/operacional/PLANO_ACAO.md):
 
-```bash
-node scripts/setup.mjs        # faz tudo pela API
-node scripts/create-coach.mjs "Seu Nome" seu@email.com "Nutricionista" "CRN 123"
-node scripts/doctor.mjs       # confere e diz o que falta
-```
+1. **Ativar o WhatsApp** (Evolution primeiro — sem depender da Meta): ajustar o
+   servidor para `evolution:true` e testar ida e volta; depois, se quiser o
+   canal oficial, credenciais da Meta.
+2. **Unificar o catálogo de planos** entre o bot (`products`) e o painel
+   (`billing_plans`) — Fase 2.8.
+3. **Rotacionar credenciais** trocadas em texto aberto (token do Telegram,
+   chaves Stripe/OpenRouter, service role) — Fase 6.
+4. **Completar o commit do estado atual** do repositório (apps mobile,
+   packages e migrações novas).
 
-O `setup.mjs` sozinho: aplica o banco, cria o bucket das fotos, **cria os
-produtos e preços na Stripe**, **cria o endpoint de webhook**, e registra o
-webhook e o menu de comandos do Telegram. Pode rodar quantas vezes quiser —
-nada é duplicado.
-
-Sobra apenas:
-
-1. **Apontar um domínio** para o IP do VPS (feito no painel do registrador).
-2. **Subir o sistema**: `docker compose up -d --build`.
-3. **Colar o `whsec_`** que o setup imprime, e reiniciar.
-
-Se algo não funcionar, `node scripts/doctor.mjs` testa cada credencial de
-verdade e diz a causa provável e o comando que resolve — em vez de deixar
-alguém adivinhando por que o bot não responde.
-
-O passo a passo detalhado está em [SETUP.md](SETUP.md).
+O `setup.mjs` e o `doctor.mjs` continuam sendo os atalhos para configurar e
+diagnosticar qualquer integração.
 
 ---
 

@@ -1,10 +1,22 @@
-# Cadia
+# Ascenda
 
-Bot multifuncional para **Telegram e WhatsApp** com painel web, feito para
-coaches — nutricionistas, personal trainers e profissionais de acompanhamento.
+Plataforma de acompanhamento para **Telegram, WhatsApp, web e aplicativos
+móveis**, feita para coaches — nutricionistas, personal trainers e profissionais
+de acompanhamento.
+
+Os aplicativos publicados são **Ascenda**, para alunos, e **Ascenda Coach**, para
+profissionais. O painel web continua sendo o cockpit de criação e operação
+avançada do profissional. A política de transição de nomes está em
+[`docs/BRANDING.md`](docs/BRANDING.md:1).
 
 Um único backend em Node.js alimenta os dois bots e o site ao mesmo tempo.
 Quando o coach publica uma dieta no painel, o aluno recebe no chat na hora.
+
+> **Estado atual (verificado em 2026-08-06):** produção em
+> `app.rafiqueai.com.br` com IA (`ai:true`), **Telegram** (webhook ativo) e
+> **Stripe** ativos. O **WhatsApp** ainda está fora do ar: container da
+> Evolution API rodando, mas o servidor reporta `evolution:false` — ver
+> [`docs/operacional/PLANO_ACAO.md`](docs/operacional/PLANO_ACAO.md), Fase 3.
 
 ---
 
@@ -56,11 +68,14 @@ apps/server/          backend — bots, API, IA, pagamentos
   src/messaging/        adapters de Telegram e WhatsApp
   src/repos/            acesso ao banco
   src/ai/               prompts, chamadas e auditoria de IA
-  src/billing/          Stripe
+  src/billing/          Stripe e catálogo de planos
   src/api/              REST consumido pelo painel
 apps/web/             painel do coach (Next.js)
+apps/mobile-student/  app Ascenda — aluno (Expo)
+apps/mobile-coach/    app Ascenda Coach — profissional (Expo)
+packages/             domain-core, contracts, sdk e mobile-core (compartilhados)
 db/migrations/        esquema e políticas de acesso
-docs/                 escopo, instalação e segurança
+docs/                 escopo, instalação, segurança e comandos
 ```
 
 O código de regras de negócio não sabe se a mensagem veio do Telegram ou do
@@ -86,8 +101,8 @@ Passo a passo completo, incluindo publicação no VPS: **[docs/SETUP.md](docs/SE
 ## Comandos
 
 ```bash
-npm test          # 117 testes de lógica (134 com TEST_DATABASE_URL)
-npm run typecheck # verificação de tipos nos dois projetos
+npm test          # 182 testes (43 suítes) — integração de banco com TEST_DATABASE_URL
+npm run typecheck # verificação de tipos em todos os workspaces
 npm run build     # build de produção
 npm run db:push   # aplica migrações pendentes
 
@@ -125,3 +140,7 @@ Detalhes em **[docs/SEGURANCA.md](docs/SEGURANCA.md)**.
 | [docs/ESCOPO.md](docs/ESCOPO.md) | etapas, entregáveis e o que falta — sem termos técnicos |
 | [docs/SETUP.md](docs/SETUP.md) | instalação, configuração de cada serviço e publicação |
 | [docs/SEGURANCA.md](docs/SEGURANCA.md) | proteções, rotação de credenciais e LGPD |
+| [docs/comandos-aluno.md](docs/comandos-aluno.md) | comandos do bot para o aluno (Telegram/WhatsApp) |
+| [docs/comandos-coach.md](docs/comandos-coach.md) | comandos do bot para o coach/profissional |
+| [docs/ESTRUTURA_PASTAS.md](docs/ESTRUTURA_PASTAS.md) | organização do repositório |
+| [docs/operacional/PLANO_ACAO.md](docs/operacional/PLANO_ACAO.md) | plano de ação atual (bots/Stripe no ar) |

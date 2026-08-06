@@ -4,6 +4,8 @@ import { logger } from '../lib/logger.js';
 import { telegramAdapter } from '../messaging/telegram.js';
 import { whatsappAdapter } from '../messaging/whatsapp.js';
 import { todayInTimezone } from '../repos/tracking.js';
+import { expireTrials } from '../billing/commercial.js';
+import { metrics } from '../observability/metrics.js';
 
 /**
  * Agendador simples, em processo.
@@ -20,6 +22,7 @@ const BATCH_SIZE = 50;
 const LOCK_TIMEOUT_MS = 5 * 60_000;
 
 let timer: NodeJS.Timeout | null = null;
+let lastTrialSweep = 0;
 
 export function startScheduler(): void {
   if (timer) return;
@@ -40,14 +43,21 @@ export async function enqueue(input: {
   coachId?: string | null;
   runAt: Date;
   payload?: Record<string, unknown>;
+  idempotencyKey?: string;
 }): Promise<void> {
-  await db.from('scheduled_jobs').insert({
+  const row = {
     job_type: input.jobType,
     student_id: input.studentId ?? null,
     coach_id: input.coachId ?? null,
     run_at: input.runAt.toISOString(),
     payload: input.payload ?? {},
-  });
+    idempotency_key: input.idempotencyKey ?? null,
+  };
+  if (input.idempotencyKey) {
+    await db.from('scheduled_jobs').upsert(row, { onConflict: 'job_type,idempotency_key', ignoreDuplicates: true });
+  } else {
+    await db.from('scheduled_jobs').insert(row);
+  }
 }
 
 /**
@@ -82,7 +92,7 @@ export async function scheduleNextCheckinReminder(
   if (excludeJobId) cancel = cancel.neq('id', excludeJobId);
   await cancel;
 
-  await enqueue({ jobType: 'checkin_reminder', studentId, runAt });
+  await enqueue({ jobType: 'checkin_reminder', studentId, runAt, idempotencyKey: `${studentId}:${runAt.toISOString().slice(0, 10)}` });
 }
 
 /**
@@ -116,14 +126,24 @@ function timezoneOffsetMs(timezone: string, at: Date): number {
 
 async function tick(): Promise<void> {
   try {
+    if (Date.now() - lastTrialSweep >= 15 * 60_000) {
+      lastTrialSweep = Date.now();
+      try {
+        await expireTrials();
+      } catch (err) {
+        // Compatibilidade durante rollout: a migração comercial pode chegar
+        // depois do binário sem bloquear os lembretes legados.
+        logger.warn({ err }, 'varredura de trials indisponível');
+      }
+    }
     const staleBefore = new Date(Date.now() - LOCK_TIMEOUT_MS).toISOString();
 
     const due = unwrap<
-      { id: string; job_type: string; student_id: string | null; payload: Record<string, unknown> }[]
+      { id: string; job_type: string; student_id: string | null; payload: Record<string, unknown>; attempts: number; max_attempts: number; next_attempt_at: string | null }[]
     >(
       await db
         .from('scheduled_jobs')
-        .select('id, job_type, student_id, payload')
+        .select('id, job_type, student_id, payload, attempts, max_attempts, next_attempt_at')
         .is('completed_at', null)
         .lte('run_at', new Date().toISOString())
         .or(`locked_at.is.null,locked_at.lt.${staleBefore}`)
@@ -131,6 +151,7 @@ async function tick(): Promise<void> {
     );
 
     for (const job of due) {
+      if (job.next_attempt_at && new Date(job.next_attempt_at).getTime() > Date.now()) continue;
       // Lock otimista: só processa quem conseguiu marcar a linha. Duas
       // instâncias do servidor competindo — a segunda pega 0 linhas e desiste.
       const claimed = unwrap<{ id: string }[]>(
@@ -143,6 +164,8 @@ async function tick(): Promise<void> {
           .select('id'),
       );
       if (claimed.length === 0) continue;
+      metrics.increment('jobs_claimed_total', { job_type: job.job_type });
+      const startedAt = Date.now();
 
       try {
         await runJob(job.job_type, job.student_id, job.payload, job.id);
@@ -150,21 +173,54 @@ async function tick(): Promise<void> {
           .from('scheduled_jobs')
           .update({ completed_at: new Date().toISOString() })
           .eq('id', job.id);
+        metrics.increment('jobs_completed_total', { job_type: job.job_type });
+        metrics.observe('job_duration_ms', Date.now() - startedAt, { job_type: job.job_type });
       } catch (err) {
-        logger.error({ err, jobId: job.id, type: job.job_type }, 'job falhou');
-        await db
-          .from('scheduled_jobs')
-          .update({
+        const attempt = job.attempts + 1;
+        const maxAttempts = job.max_attempts || 5;
+        logger.error({ error: err instanceof Error ? err.name : 'unknown', jobType: job.job_type }, 'job falhou');
+        metrics.increment('jobs_failed_total', { job_type: job.job_type });
+        metrics.increment('jobs_retries_total', { job_type: job.job_type });
+        metrics.observe('job_duration_ms', Date.now() - startedAt, { job_type: job.job_type });
+        if (attempt >= maxAttempts) {
+          await db.from('scheduled_jobs').update({
+            dead_lettered_at: new Date().toISOString(),
+            completed_at: new Date().toISOString(),
             locked_at: null,
-            last_error: String(err).slice(0, 500),
-            attempts: (job as { attempts?: number }).attempts ?? 0,
-          })
-          .eq('id', job.id);
+            attempts: attempt,
+            last_error: err instanceof Error ? err.name : 'unknown_error',
+          }).eq('id', job.id);
+          metrics.increment('jobs_dead_lettered_total', { job_type: job.job_type });
+        } else {
+          await db.from('scheduled_jobs').update({
+            locked_at: null,
+            last_error: err instanceof Error ? err.name : 'unknown_error',
+            attempts: attempt,
+            next_attempt_at: new Date(Date.now() + Math.min(300_000, 1_000 * 2 ** (attempt - 1))).toISOString(),
+          }).eq('id', job.id);
+        }
       }
     }
   } catch (err) {
-    logger.error({ err }, 'tick do agendador falhou');
+    logger.error({ error: describeSchedulerError(err) }, 'tick do agendador falhou');
   }
+}
+
+function describeSchedulerError(error: unknown): Record<string, string> {
+  if (error instanceof Error) {
+    return { name: error.name, message: error.message.slice(0, 240) };
+  }
+
+  if (typeof error === 'object' && error !== null) {
+    const value = error as Record<string, unknown>;
+    return Object.fromEntries(
+      ['name', 'message', 'code', 'details', 'hint']
+        .filter((key) => typeof value[key] === 'string')
+        .map((key) => [key, String(value[key]).slice(0, 240)]),
+    );
+  }
+
+  return { name: 'unknown', message: String(error).slice(0, 240) };
 }
 
 async function runJob(

@@ -1,4 +1,4 @@
-import type { Anamnesis, DietMeal, Plan, Student, WorkoutSession } from '../lib/db.js';
+import { db, unwrapMaybe, type Anamnesis, type Plan, type Student } from '../lib/db.js';
 import {
   evaluateAiEligibility, validateGeneratedDiet, validateGeneratedWorkout,
 } from '../domain/guardrails.js';
@@ -13,6 +13,9 @@ import { createPlan } from '../repos/plans.js';
 import {
   AiUnavailableError, chatCompletion, isWithinDailyBudget, logGeneration, parseJsonResponse,
 } from './client.js';
+import { parseDietOutput, parseWorkoutOutput, sanitizeDietOutput, sanitizeWorkoutOutput } from './schemas.js';
+import { recordAiEvent } from '../repos/ai-audit.js';
+import { z } from 'zod';
 import {
   DIET_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT, WORKOUT_SYSTEM_PROMPT,
   buildDietPrompt, buildSummaryPrompt, buildWorkoutPrompt, type SummaryFacts,
@@ -34,6 +37,16 @@ export interface GeneratedPlanResult {
   generationId: string;
   /** Problemas encontrados na saída do modelo. Vazio = passou limpo. */
   warnings: string[];
+}
+
+type GenerationOptions = { operationId?: string; coachId?: string };
+
+async function findIdempotentPlan(studentId: string, purpose: 'diet_plan' | 'workout_plan', operationId: string): Promise<GeneratedPlanResult | null> {
+  const generation = unwrapMaybe<{ id: string; guardrail_flags: string[] }>(await db.from('ai_generations')
+    .select('id, guardrail_flags').eq('student_id', studentId).eq('purpose', purpose).eq('operation_id', operationId).maybeSingle());
+  if (!generation) return null;
+  const plan = unwrapMaybe<Plan>(await db.from('plans').select('*').eq('ai_generation_id', generation.id).maybeSingle());
+  return plan ? { plan, generationId: generation.id, warnings: generation.guardrail_flags ?? [] } : null;
 }
 
 function requireTargets(student: Student, anamnesis: Anamnesis): MacroTargets {
@@ -69,7 +82,7 @@ async function preflight(student: Student, anamnesis: Anamnesis | null) {
 export async function generateDietPlan(
   student: Student,
   anamnesis: Anamnesis | null,
-  opts: { operationId?: string } = {},
+  opts: GenerationOptions = {},
 ): Promise<GeneratedPlanResult> {
   const verdict = await preflight(student, anamnesis);
   const am = anamnesis!;
@@ -77,7 +90,9 @@ export async function generateDietPlan(
 
   const userPrompt = buildDietPrompt(student, am, targets, verdict.cautions);
   const operationId = resolveOperationId(opts.operationId);
-  const result = await withProviderReservation({ studentId: student.id, capability: 'ai_generation', quotaKey: 'diets', units: 1, operationId }, () => chatCompletion(
+  const existing = await findIdempotentPlan(student.id, 'diet_plan', operationId);
+  if (existing) return existing;
+  const result = await withProviderReservation({ studentId: student.id, coachId: opts.coachId, capability: 'ai_generation', quotaKey: opts.coachId ? 'generations_per_active_student' : 'diets', units: 1, operationId }, () => chatCompletion(
     [
       { role: 'system', content: DIET_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt },
@@ -85,15 +100,22 @@ export async function generateDietPlan(
     { jsonMode: true, temperature: 0.4, operationId },
   ));
 
-  const parsed = parseJsonResponse<{ title?: string; meals?: DietMeal[]; notes?: string }>(
-    result.text,
-  );
-
-  const content = { meals: parsed.meals ?? [], notes: parsed.notes };
+  let parsed: ReturnType<typeof parseDietOutput>;
+  try {
+    parsed = parseDietOutput(parseJsonResponse<unknown>(result.text));
+  } catch (error) {
+    if (error instanceof z.ZodError) throw new AiUnavailableError('A IA devolveu uma dieta fora do contrato.', false);
+    throw error;
+  }
+  const content = sanitizeDietOutput(parsed);
   const warnings = validateGeneratedDiet(
     { target_kcal: targets.kcal, content },
     targets.kcal,
+    [...am.food_allergies, ...am.dietary_restrictions],
   );
+
+  const modelKcal = parsed.meals.flatMap((meal) => meal.items).reduce((sum, item) => sum + (item.kcal ?? 0), 0);
+  if (modelKcal > 0 && Math.abs(modelKcal - targets.kcal) / targets.kcal > 0.25) warnings.push('calorias suspeitas: valores do modelo ignorados');
 
   const generationId = await logGeneration({
     studentId: student.id,
@@ -103,10 +125,17 @@ export async function generateDietPlan(
     result,
     guardrailFlags: warnings,
     reviewStatus: 'pending',
+    coachId: opts.coachId ?? null,
+    operationId,
+    decision: warnings.some((warning) => warning.includes('absolute restriction')) ? 'reject_output' : 'allow_with_warnings',
   });
 
   if (warnings.length) {
     logger.warn({ studentId: student.id, warnings }, 'dieta gerada com ressalvas');
+  }
+
+  if (warnings.some((warning) => warning.includes('absolute restriction'))) {
+    throw new DomainError('A IA devolveu um alimento incompatível com uma alergia ou restrição absoluta. Nenhum plano foi publicado.');
   }
 
   const plan = await createPlan({
@@ -116,6 +145,7 @@ export async function generateDietPlan(
     content,
     createdBy: 'ai',
     aiGenerationId: generationId,
+    aiOriginalContent: content,
     targetKcal: targets.kcal,
     targetProteinG: targets.proteinG,
     targetCarbsG: targets.carbsG,
@@ -123,20 +153,24 @@ export async function generateDietPlan(
     status: 'pending_review',
   });
 
+  await recordAiEvent({ generationId, planId: plan.id, actorKind: opts.coachId ? 'coach' : 'system', actorId: opts.coachId ?? null, eventType: 'generated', operationId, metadata: { warnings: warnings.length } });
+
   return { plan, generationId, warnings };
 }
 
 export async function generateWorkoutPlan(
   student: Student,
   anamnesis: Anamnesis | null,
-  opts: { operationId?: string } = {},
+  opts: GenerationOptions = {},
 ): Promise<GeneratedPlanResult> {
   const verdict = await preflight(student, anamnesis);
   const am = anamnesis!;
 
   const userPrompt = buildWorkoutPrompt(student, am, verdict.cautions);
   const operationId = resolveOperationId(opts.operationId);
-  const result = await withProviderReservation({ studentId: student.id, capability: 'ai_generation', quotaKey: 'workouts', units: 1, operationId }, () => chatCompletion(
+  const existing = await findIdempotentPlan(student.id, 'workout_plan', operationId);
+  if (existing) return existing;
+  const result = await withProviderReservation({ studentId: student.id, coachId: opts.coachId, capability: 'ai_generation', quotaKey: opts.coachId ? 'generations_per_active_student' : 'workouts', units: 1, operationId }, () => chatCompletion(
     [
       { role: 'system', content: WORKOUT_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt },
@@ -144,12 +178,15 @@ export async function generateWorkoutPlan(
     { jsonMode: true, temperature: 0.4, operationId },
   ));
 
-  const parsed = parseJsonResponse<{ title?: string; sessions?: WorkoutSession[]; notes?: string }>(
-    result.text,
-  );
-
-  const content = { sessions: parsed.sessions ?? [], notes: parsed.notes };
-  const warnings = validateGeneratedWorkout({ content }, am.training_days_per_week ?? 3);
+  let parsed: ReturnType<typeof parseWorkoutOutput>;
+  try {
+    parsed = parseWorkoutOutput(parseJsonResponse<unknown>(result.text));
+  } catch (error) {
+    if (error instanceof z.ZodError) throw new AiUnavailableError('A IA devolveu um treino fora do contrato.', false);
+    throw error;
+  }
+  const content = sanitizeWorkoutOutput(parsed);
+  const warnings = validateGeneratedWorkout({ content }, am.training_days_per_week ?? 3, am.injuries);
 
   const generationId = await logGeneration({
     studentId: student.id,
@@ -159,6 +196,9 @@ export async function generateWorkoutPlan(
     result,
     guardrailFlags: warnings,
     reviewStatus: 'pending',
+    coachId: opts.coachId ?? null,
+    operationId,
+    decision: warnings.length ? 'allow_with_warnings' : 'allow',
   });
 
   if (warnings.length) {
@@ -172,8 +212,11 @@ export async function generateWorkoutPlan(
     content,
     createdBy: 'ai',
     aiGenerationId: generationId,
+    aiOriginalContent: content,
     status: 'pending_review',
   });
+
+  await recordAiEvent({ generationId, planId: plan.id, actorKind: opts.coachId ? 'coach' : 'system', actorId: opts.coachId ?? null, eventType: 'generated', operationId, metadata: { warnings: warnings.length } });
 
   return { plan, generationId, warnings };
 }

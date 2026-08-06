@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Shell } from '@/components/Shell';
+import { PlanEditor } from '@/components/PlanEditor';
 import { api, formatDate, type Plan } from '@/lib/api';
 
 /**
@@ -17,6 +18,8 @@ export default function ReviewQueuePage() {
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [approvedIds, setApprovedIds] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<Plan | null>(null);
 
   const load = useCallback(() => {
     api<{ plans: Plan[] }>('/review-queue')
@@ -26,14 +29,17 @@ export default function ReviewQueuePage() {
 
   useEffect(load, [load]);
 
-  async function act(planId: string, action: 'publish' | 'discard') {
+  async function act(planId: string, action: 'approve' | 'publish' | 'reject') {
     setBusyId(planId);
     setError(null);
     try {
-      if (action === 'publish') {
+      if (action === 'approve') {
+        await api(`/plans/${planId}/approve`, { method: 'POST' });
+        setApprovedIds((current) => new Set(current).add(planId));
+      } else if (action === 'publish') {
         await api(`/plans/${planId}/publish`, { method: 'POST' });
       } else {
-        await api(`/plans/${planId}`, { method: 'DELETE' });
+        await api(`/plans/${planId}/reject`, { method: 'POST', body: JSON.stringify({}) });
       }
       load();
     } catch (err) {
@@ -71,6 +77,7 @@ export default function ReviewQueuePage() {
 
       {plans?.map((plan) => (
         <div className="card" key={plan.id} style={{ marginBottom: 14 }}>
+          {editing?.id === plan.id && <PlanEditor studentId={plan.student_id} kind={plan.kind} plan={plan} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
           <div
             style={{
               display: 'flex',
@@ -95,6 +102,7 @@ export default function ReviewQueuePage() {
                   G {plan.target_fat_g}g
                 </div>
               )}
+              {plan.review_diff?.changed && <div className="small" style={{ marginTop: 6 }}>Diff: {plan.review_diff.summary} ({plan.review_diff.changed_fields.join(', ')})</div>}
             </div>
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -104,16 +112,17 @@ export default function ReviewQueuePage() {
               >
                 {expanded === plan.id ? 'Ocultar' : 'Ver conteúdo'}
               </button>
+              <button className="btn" onClick={() => setEditing(plan)}>Editar e revisar</button>
               <button
                 className="btn btn-primary"
-                onClick={() => act(plan.id, 'publish')}
+                onClick={() => void act(plan.id, approvedIds.has(plan.id) ? 'publish' : 'approve')}
                 disabled={busyId === plan.id}
               >
-                Aprovar e publicar
+                {approvedIds.has(plan.id) ? 'Publicar para o aluno' : 'Aprovar revisão'}
               </button>
               <button
                 className="btn"
-                onClick={() => act(plan.id, 'discard')}
+                onClick={() => void act(plan.id, 'reject')}
                 disabled={busyId === plan.id}
               >
                 Descartar

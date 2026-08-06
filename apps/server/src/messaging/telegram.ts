@@ -1,5 +1,6 @@
 import { config } from '../config.js';
 import { logger } from '../lib/logger.js';
+import { fetchIpv4 } from '../lib/http.js';
 import type { ChannelAdapter, InboundMessage, OutboundMessage, ReplyButton } from './types.js';
 
 /**
@@ -32,7 +33,7 @@ interface TelegramUpdate {
 }
 
 async function callApi<T>(method: string, body: unknown): Promise<T> {
-  const response = await fetch(`${API}/bot${config.TELEGRAM_BOT_TOKEN}/${method}`, {
+  const response = await fetchIpv4(`${API}/bot${config.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

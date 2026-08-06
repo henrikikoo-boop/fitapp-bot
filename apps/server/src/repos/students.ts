@@ -13,7 +13,8 @@ export interface StudentContext {
 
 const STUDENT_COLS =
   'id, coach_id, profile, status, full_name, email, birth_date, sex, height_cm, ' +
-  'timezone, locale, terms_accepted_at, health_disclaimer_ack_at, last_seen_at, created_at';
+  'timezone, locale, terms_accepted_at, health_disclaimer_ack_at, privacy_consent_at, ' +
+  'data_processing_consent_at, communications_consent_at, last_seen_at, created_at';
 
 export async function findStudentByChannel(
   kind: ChannelKind,

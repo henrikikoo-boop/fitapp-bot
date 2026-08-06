@@ -16,6 +16,14 @@ export class DomainError extends UserFacingError {}
 /** O usuário pediu algo que o perfil dele não permite. */
 export class ForbiddenError extends UserFacingError {}
 
+/** The feature is intentionally fail-closed while its database dependency is unavailable. */
+export class ServiceUnavailableError extends Error {
+  constructor(message = 'serviço temporariamente indisponível') {
+    super(message);
+    this.name = 'ServiceUnavailableError';
+  }
+}
+
 export function toUserMessage(err: unknown): string {
   if (err instanceof UserFacingError) return err.message;
   return 'Tive um problema aqui do meu lado. Já registrei o erro — tente de novo em instantes.';

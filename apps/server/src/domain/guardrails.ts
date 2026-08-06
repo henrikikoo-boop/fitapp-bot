@@ -54,7 +54,8 @@ export function evaluateAiEligibility(
   const blocks: BlockReason[] = [];
   const cautions: string[] = [];
 
-  if (!student.terms_accepted_at || !student.health_disclaimer_ack_at) {
+  if (!student.terms_accepted_at || !student.health_disclaimer_ack_at ||
+      ('data_processing_consent_at' in student && !student.data_processing_consent_at)) {
     blocks.push('terms_not_accepted');
   }
 
@@ -71,8 +72,12 @@ export function evaluateAiEligibility(
   }
 
   if (!anamnesis.completed_at) blocks.push('incomplete_anamnesis');
-  if (!anamnesis.weight_kg || !anamnesis.activity_level || !anamnesis.goal) {
+  if (!anamnesis.weight_kg || !anamnesis.activity_level || !anamnesis.goal ||
+      !student.birth_date || !student.height_cm || !student.sex) {
     blocks.push('incomplete_anamnesis');
+  }
+  if (Object.keys(anamnesis.answers).length < 3 || anamnesis.training_days_per_week === null) {
+    cautions.push('context_insufficient: alguns detalhes de rotina ainda não foram informados');
   }
 
   if (student.birth_date) {
@@ -83,10 +88,10 @@ export function evaluateAiEligibility(
 
   if (anamnesis.is_pregnant_or_breastfeeding) blocks.push('pregnancy');
   if (anamnesis.has_eating_disorder_history) blocks.push('eating_disorder_history');
-  if (anamnesis.has_chronic_condition && anamnesis.chronic_conditions.length > 0) {
+  if (anamnesis.has_chronic_condition || anamnesis.chronic_conditions.length > 0) {
     blocks.push('chronic_condition');
   }
-  if (anamnesis.takes_medication && anamnesis.medications.length > 0) {
+  if (anamnesis.takes_medication || anamnesis.medications.length > 0) {
     blocks.push('medication');
   }
 
@@ -103,6 +108,9 @@ export function evaluateAiEligibility(
   }
   if (anamnesis.dietary_restrictions.length > 0) {
     cautions.push(`restrições: ${anamnesis.dietary_restrictions.join(', ')}`);
+    if (anamnesis.dietary_restrictions.some((item) => !isMappedRestriction(item))) {
+      cautions.push('restriction_not_mapped: existe uma restrição alimentar fora do catálogo seguro');
+    }
   }
   if (anamnesis.injuries.length > 0) {
     cautions.push(`lesões/limitações: ${anamnesis.injuries.join(', ')}`);
@@ -146,6 +154,11 @@ function buildBlockMessage(blocks: BlockReason[]): string {
   return REFERRAL;
 }
 
+function isMappedRestriction(value: string): boolean {
+  return ['vegetariano', 'vegano', 'sem lactose', 'sem glúten', 'gluten-free', 'low fodmap', 'kosher', 'halal']
+    .some((known) => value.toLocaleLowerCase('pt-BR').includes(known));
+}
+
 /** Aviso obrigatório no rodapé de todo plano gerado por IA. */
 export const AI_DISCLAIMER = [
   '⚠️ *Importante*',
@@ -166,6 +179,7 @@ export const AI_DISCLAIMER_SHORT =
 export function validateGeneratedDiet(
   plan: { target_kcal?: number | null; content: unknown },
   expectedKcal: number,
+  absoluteRestrictions: string[] = [],
 ): string[] {
   const problems: string[] = [];
   const kcal = plan.target_kcal ?? 0;
@@ -181,15 +195,27 @@ export function validateGeneratedDiet(
   if (!Array.isArray(content?.meals) || content.meals.length < 3) {
     problems.push('plano com menos de 3 refeições');
   }
+  const forbidden = absoluteRestrictions.map((value) => value.toLocaleLowerCase('pt-BR')).filter(Boolean);
+  if (forbidden.length && Array.isArray(content?.meals)) {
+    for (const meal of content.meals as Array<{ items?: Array<{ food?: string }> }>) {
+      for (const item of meal.items ?? []) {
+        const food = item.food?.toLocaleLowerCase('pt-BR') ?? '';
+        if (forbidden.some((restriction) => food.includes(restriction))) {
+          problems.push('absolute restriction violation in generated diet');
+        }
+      }
+    }
+  }
   return problems;
 }
 
 export function validateGeneratedWorkout(
   plan: { content: unknown },
   trainingDaysPerWeek: number,
+  injuries: string[] = [],
 ): string[] {
   const problems: string[] = [];
-  const content = plan.content as { sessions?: { exercises?: unknown[] }[] };
+  const content = plan.content as { sessions?: { exercises?: Array<{ name?: unknown; sets?: unknown; notes?: unknown }> }[] };
 
   if (!Array.isArray(content?.sessions) || content.sessions.length === 0) {
     problems.push('plano sem sessões de treino');
@@ -204,6 +230,17 @@ export function validateGeneratedWorkout(
     const count = Array.isArray(session.exercises) ? session.exercises.length : 0;
     if (count === 0) problems.push(`sessão ${i + 1} sem exercícios`);
     if (count > 12) problems.push(`sessão ${i + 1} com ${count} exercícios (excessivo)`);
+    const totalSets = (session.exercises ?? []).reduce((sum, exercise) => sum + (typeof exercise.sets === 'number' ? exercise.sets : 0), 0);
+    if (totalSets > 40) problems.push(`sessão ${i + 1} com volume acima de 40 séries`);
+    for (const exercise of session.exercises ?? []) {
+      const text = `${String(exercise.name ?? '')} ${String(exercise.notes ?? '')}`.toLocaleLowerCase('pt-BR');
+      if (/(diagnóstico|diagnostico|medicamento|remédio|resultado garantido|perca \d|ganhe \d)/i.test(text)) {
+        problems.push(`sessão ${i + 1} contém linguagem clínica ou promessa proibida`);
+      }
+      if (injuries.some((injury) => injury.trim() && text.includes(injury.toLocaleLowerCase('pt-BR')))) {
+        problems.push(`sessão ${i + 1} contém exercício incompatível com limitação declarada`);
+      }
+    }
   }
   return problems;
 }

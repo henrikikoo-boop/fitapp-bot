@@ -3,8 +3,7 @@
  * 
  * Model Strategy:
  * - Default: "hy3" (tencent/hy3-preview) - cheap and fast for simple queries
- * - Fallback: "claude-3.5-haiku" - for performance-critical analysis
- * - Model selection based on context complexity
+ * - Fallback: "deepseek/deepseek-v4-pro" - only when Hy3 is unavailable
  */
 
 export interface ModelConfig {
@@ -34,7 +33,7 @@ export interface ModelSelectionContext {
 // Default configuration
 const DEFAULT_CONFIG: ModelConfig = {
   defaultModel: 'tencent/hy3-preview',
-  fallbackModel: 'anthropic/claude-3.5-haiku',
+  fallbackModel: 'deepseek/deepseek-v4-pro',
   fastModel: 'tencent/hy3-preview',
   timeoutMs: 60_000,
   maxRetries: 2,
@@ -60,21 +59,8 @@ export function selectModel(
     return config.fastModel;
   }
 
-  // For complex analysis or code generation, use default with fallback
-  if (context.type === 'complex_analysis' || context.type === 'code_generation') {
-    // Use fallback model for high priority complex tasks
-    if (context.priority === 'high') {
-      return config.fallbackModel;
-    }
-    return config.defaultModel;
-  }
-
-  // For data extraction, use default model
-  if (context.type === 'data_extraction') {
-    return config.defaultModel;
-  }
-
-  // Default fallback
+  // Complexidade e prioridade não trocam de modelo: o fallback só pode ser
+  // acionado pelo cliente após uma falha real do Hy3.
   return config.defaultModel;
 }
 
@@ -84,8 +70,8 @@ export function selectModel(
  */
 export function getModelConfig(): ModelConfig {
   // Allow override via environment variable
-  const defaultModel = process.env.AI_MODEL || DEFAULT_CONFIG.defaultModel;
-  const fallbackModel = process.env.AI_FALLBACK_MODEL || DEFAULT_CONFIG.fallbackModel;
+  const defaultModel = 'tencent/hy3-preview';
+  const fallbackModel = 'deepseek/deepseek-v4-pro';
   
   return {
     ...DEFAULT_CONFIG,

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { config } from '../config.js';
 import { db } from '../lib/db.js';
 import { logger } from '../lib/logger.js';
+import { fetchIpv4 } from '../lib/http.js';
 import type { ChannelAdapter, InboundMessage, OutboundMessage, ReplyButton } from './types.js';
 
 /**
@@ -50,7 +51,7 @@ interface WhatsAppWebhookBody {
 
 async function callGraph<T>(body: unknown): Promise<T> {
   const url = `https://graph.facebook.com/${GRAPH_VERSION}/${config.WHATSAPP_PHONE_NUMBER_ID}/messages`;
-  const response = await fetch(url, {
+  const response = await fetchIpv4(url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.WHATSAPP_ACCESS_TOKEN}`,
@@ -116,7 +117,7 @@ function buildInteractive(text: string, buttons: ReplyButton[]) {
   return null;
 }
 
-export const whatsappAdapter: ChannelAdapter = {
+const officialWhatsAppAdapter: ChannelAdapter = {
   kind: 'whatsapp',
 
   async send(externalId, message) {
@@ -166,6 +167,96 @@ export const whatsappAdapter: ChannelAdapter = {
   },
 };
 
+export interface EvolutionAdapterOptions {
+  apiUrl?: string;
+  apiKey?: string;
+  instance?: string;
+  fetcher?: (input: string | URL, init?: RequestInit) => Promise<Response>;
+}
+
+function evolutionSettings(options: EvolutionAdapterOptions) {
+  return {
+    apiUrl: options.apiUrl ?? config.EVOLUTION_API_URL,
+    apiKey: options.apiKey ?? config.EVOLUTION_API_KEY,
+    instance: options.instance ?? config.EVOLUTION_INSTANCE,
+  };
+}
+
+/**
+ * Cria o adapter isolando o transporte HTTP. A instância de produção usa
+ * `fetchIpv4`, enquanto os testes podem fornecer um mock sem tocar na rede.
+ */
+export function createEvolutionAdapter(options: EvolutionAdapterOptions = {}): ChannelAdapter {
+  const fetcher = options.fetcher ?? fetchIpv4;
+
+  return {
+    kind: 'whatsapp',
+
+    async send(externalId, message) {
+      const settings = evolutionSettings(options);
+      if (!settings.apiUrl || !settings.apiKey || !settings.instance) {
+        throw new Error('Evolution API não configurada.');
+      }
+      const url = `${settings.apiUrl.replace(/\/$/, '')}/message/sendText/${encodeURIComponent(settings.instance)}`;
+      const text = message.buttons?.length
+        ? `${message.text}\n\n${message.buttons.map((button, index) => `${index + 1}. ${button.label}`).join('\n')}`
+        : message.text;
+      const response = await fetcher(url, {
+        method: 'POST',
+        headers: { apikey: settings.apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ number: externalId.replace(/@c\.us$/, ''), text, delay: 0 }),
+      });
+      const body = await response.json().catch(() => ({})) as { key?: { id?: string }; message?: string };
+      if (!response.ok) throw new Error(`evolution: ${body.message ?? response.status}`);
+      return { providerMessageId: body.key?.id };
+    },
+
+    async canSendFreeform() {
+      const settings = evolutionSettings(options);
+      return Boolean(settings.apiUrl && settings.apiKey && settings.instance);
+    },
+  };
+}
+
+const evolutionAdapter = createEvolutionAdapter();
+const evolutionEnabled = () => Boolean(config.EVOLUTION_API_URL && config.EVOLUTION_API_KEY && config.EVOLUTION_INSTANCE);
+
+/** Mantém a Cloud API oficial como primeira opção e usa Evolution apenas como
+ * fallback explícito para indisponibilidade, janela expirada ou provider não configurado. */
+export const whatsappAdapter: ChannelAdapter = {
+  kind: 'whatsapp',
+
+  async send(externalId, message) {
+    const provider = config.WHATSAPP_PROVIDER;
+    const officialConfigured = Boolean(config.WHATSAPP_PHONE_NUMBER_ID && config.WHATSAPP_ACCESS_TOKEN && config.WHATSAPP_VERIFY_TOKEN);
+    if (provider === 'evolution') {
+      if (!evolutionEnabled()) throw new Error('Evolution API não configurada.');
+      return evolutionAdapter.send(externalId, message);
+    }
+    if (provider === 'official') return officialWhatsAppAdapter.send(externalId, message);
+
+    if (!officialConfigured && evolutionEnabled()) return evolutionAdapter.send(externalId, message);
+    if (officialConfigured && await officialWhatsAppAdapter.canSendFreeform(externalId)) {
+      try { return await officialWhatsAppAdapter.send(externalId, message); }
+      catch (err) {
+        if (!evolutionEnabled()) throw err;
+        logger.warn({ err }, 'Cloud API falhou; usando Evolution API como fallback');
+        return evolutionAdapter.send(externalId, message);
+      }
+    }
+    if (evolutionEnabled()) return evolutionAdapter.send(externalId, message);
+    return officialWhatsAppAdapter.send(externalId, message);
+  },
+
+  async canSendFreeform(externalId) {
+    const provider = config.WHATSAPP_PROVIDER;
+    if (provider === 'evolution') return evolutionEnabled();
+    if (provider === 'official') return officialWhatsAppAdapter.canSendFreeform(externalId);
+    if (evolutionEnabled()) return true;
+    return officialWhatsAppAdapter.canSendFreeform(externalId);
+  },
+};
+
 /**
  * Valida X-Hub-Signature-256.
  *
@@ -175,8 +266,8 @@ export const whatsappAdapter: ChannelAdapter = {
  */
 export function verifyWhatsAppSignature(rawBody: Buffer, signatureHeader: string | undefined): boolean {
   if (!config.WHATSAPP_APP_SECRET) {
-    logger.warn('WHATSAPP_APP_SECRET não configurado; assinatura não verificada');
-    return true;
+    logger.error('WHATSAPP_APP_SECRET não configurado; webhook oficial bloqueado');
+    return false;
   }
   if (!signatureHeader?.startsWith('sha256=')) return false;
 
@@ -189,6 +280,68 @@ export function verifyWhatsAppSignature(rawBody: Buffer, signatureHeader: string
   const a = Buffer.from(expected, 'utf8');
   const b = Buffer.from(received, 'utf8');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+interface EvolutionWebhookBody {
+  event?: string;
+  /** Evolution includes the instance API key in the webhook JSON envelope. */
+  apikey?: string;
+  data?: {
+    key?: { id?: string; remoteJid?: string; fromMe?: boolean };
+    pushName?: string;
+    message?: {
+      conversation?: string;
+      extendedTextMessage?: { text?: string };
+      audioMessage?: { url?: string; mimetype?: string };
+      imageMessage?: { url?: string; mimetype?: string; caption?: string };
+      documentMessage?: { url?: string; mimetype?: string; fileName?: string; caption?: string };
+    };
+  };
+}
+
+export function verifyEvolutionWebhook(
+  secretHeader: string | undefined,
+  payloadApiKey?: string,
+  credentials: { webhookSecret?: string; apiKey?: string } = {
+    webhookSecret: config.EVOLUTION_WEBHOOK_SECRET,
+    apiKey: config.EVOLUTION_API_KEY,
+  },
+): boolean {
+  const compare = (received: string | undefined, expectedValue: string | undefined): boolean => {
+    if (!received || !expectedValue) return false;
+    const expected = Buffer.from(expectedValue, 'utf8');
+    const actual = Buffer.from(received, 'utf8');
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  };
+
+  // Custom headers are configured per Evolution instance. The standard
+  // Evolution envelope instead carries its instance API key as `apikey`.
+  return compare(secretHeader, credentials.webhookSecret)
+    || compare(payloadApiKey, credentials.apiKey);
+}
+
+export function parseEvolutionWebhook(body: EvolutionWebhookBody): InboundMessage[] {
+  if (body.event && body.event.toLowerCase().replace(/[_-]/g, '.') !== 'messages.upsert') return [];
+  const data = body.data;
+  if (!data?.key?.remoteJid || data.key.fromMe) return [];
+  const message = data.message;
+  if (!message) return [];
+  const text = message.conversation ?? message.extendedTextMessage?.text ?? message.imageMessage?.caption ?? message.documentMessage?.caption ?? '';
+  const media = message.audioMessage?.url
+    ? { kind: 'audio' as const, providerId: message.audioMessage.url, mimeType: message.audioMessage.mimetype }
+    : message.imageMessage?.url
+      ? { kind: 'image' as const, providerId: message.imageMessage.url, mimeType: message.imageMessage.mimetype }
+      : message.documentMessage?.url
+        ? { kind: 'document' as const, providerId: message.documentMessage.url, mimeType: message.documentMessage.mimetype }
+        : undefined;
+  if (!text && !media) return [];
+  const remoteJid = data.key.remoteJid;
+  if (remoteJid === 'status@broadcast' || remoteJid.endsWith('@g.us')) return [];
+  return [{
+    channel: 'whatsapp', externalId: remoteJid.replace(/@s\.whatsapp\.net$/, '').replace(/@c\.us$/, ''),
+    displayName: data.pushName, text, providerMessageId: data.key.id,
+    media, receivedAt: new Date(), raw: body,
+  }];
 }
 
 /** Um webhook da Meta pode carregar várias mensagens de contatos diferentes. */

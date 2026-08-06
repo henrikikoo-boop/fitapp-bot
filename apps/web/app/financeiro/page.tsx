@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Shell } from '@/components/Shell';
 import { api, formatBRL, formatDate, type FinanceSummary } from '@/lib/api';
+import { CommercialBillingPanel } from '@/components/CommercialBillingPanel';
 
 interface Payment {
   id: string;
@@ -15,6 +16,8 @@ interface Payment {
   invoice_url: string | null;
 }
 
+interface LedgerEntry { id: string; entry_type: string; amount_cents: number; created_at: string; stripe_object_id: string | null }
+
 const STATUS: Record<string, { label: string; className: string }> = {
   paid: { label: 'Pago', className: 'badge badge-ok' },
   open: { label: 'Em aberto', className: 'badge badge-warn' },
@@ -26,16 +29,19 @@ const STATUS: Record<string, { label: string; className: string }> = {
 export default function FinancePage() {
   const [summary, setSummary] = useState<FinanceSummary | null>(null);
   const [payments, setPayments] = useState<Payment[] | null>(null);
+  const [ledger, setLedger] = useState<LedgerEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([
       api<FinanceSummary>('/finance/summary'),
       api<{ payments: Payment[] }>('/finance/payments'),
+      api<{ entries: LedgerEntry[] }>('/finance/ledger').catch(() => ({ entries: [] })),
     ])
-      .then(([s, p]) => {
+      .then(([s, p, l]) => {
         setSummary(s);
         setPayments(p.payments);
+        setLedger(l.entries);
       })
       .catch((err) => setError(err.message));
   }, []);
@@ -50,6 +56,8 @@ export default function FinancePage() {
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
+
+      <CommercialBillingPanel />
 
       {summary && (
         <div className="grid grid-stats" style={{ marginBottom: 22 }}>
@@ -140,6 +148,16 @@ export default function FinancePage() {
             </table>
           </div>
         )}
+      </div>
+
+      <div className="card" style={{ marginTop: 22 }}>
+        <h2>Ledger comercial</h2>
+        <p className="subtitle" style={{ marginBottom: 14 }}>Registro imutável de vendas, comissão, reembolsos e chargebacks.</p>
+        {!ledger && !error && <div className="empty">Carregando…</div>}
+        {ledger?.length === 0 && <div className="empty">Nenhum lançamento comercial ainda.</div>}
+        {ledger && ledger.length > 0 && <div className="table-wrap"><table><thead><tr><th>Data</th><th>Tipo</th><th className="num">Valor</th><th>Referência</th></tr></thead><tbody>
+          {ledger.map((entry) => <tr key={entry.id}><td>{formatDate(entry.created_at)}</td><td>{entry.entry_type}</td><td className="num">{formatBRL(entry.amount_cents)}</td><td className="mono">{entry.stripe_object_id ?? '—'}</td></tr>)}
+        </tbody></table></div>}
       </div>
     </Shell>
   );

@@ -9,6 +9,9 @@ const NAV = [
   { href: '/', label: 'Visão geral' },
   { href: '/alunos', label: 'Alunos' },
   { href: '/revisao', label: 'Revisão de IA' },
+  { href: '/inbox', label: 'Inbox' },
+  { href: '/agenda', label: 'Agenda' },
+  { href: '/relatorios', label: 'Relatórios' },
   { href: '/financeiro', label: 'Financeiro' },
 ];
 
@@ -44,7 +47,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="shell">
       <nav className="sidebar">
-        <div className="brand">Cadia</div>
+        <div className="brand">Ascenda</div>
         {NAV.map((item) => {
           const active =
             item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);

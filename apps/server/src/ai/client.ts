@@ -1,6 +1,8 @@
 import { config } from '../config.js';
 import { db, unwrap } from '../lib/db.js';
 import { logger } from '../lib/logger.js';
+import { fetchIpv4 } from '../lib/http.js';
+import { metrics } from '../observability/metrics.js';
 
 /**
  * Cliente OpenRouter.
@@ -25,27 +27,40 @@ export interface CompletionResult {
   raw: unknown;
 }
 
-export class AiUnavailableError extends Error {}
+export class AiUnavailableError extends Error {
+  constructor(message: string, readonly retryable = false) {
+    super(message);
+    this.name = 'AiUnavailableError';
+  }
+}
 
-const REQUEST_TIMEOUT_MS = 60_000;
-
-export async function chatCompletion(
+async function requestCompletion(
   messages: ChatMessage[],
   opts: { model?: string; temperature?: number; jsonMode?: boolean; maxTokens?: number; operationId?: string } = {},
 ): Promise<CompletionResult> {
   if (!config.OPENROUTER_API_KEY) {
     throw new AiUnavailableError('IA não configurada (OPENROUTER_API_KEY ausente).');
   }
+  if (config.AI_KILL_SWITCH) {
+    metrics.increment('ai_requests_blocked_total', { reason: 'kill_switch' });
+    throw new AiUnavailableError('IA temporariamente desativada.');
+  }
 
   const model = opts.model ?? config.AI_MODEL;
   const startedAt = Date.now();
+  metrics.increment('ai_requests_total', { model });
+
+  // Roteamento de provider só se aplica ao modelo primário (Luna via openai/flex).
+  const providerOnly = model === config.AI_MODEL && config.AI_MODEL_PROVIDER_ONLY
+    ? config.AI_MODEL_PROVIDER_ONLY.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), config.AI_REQUEST_TIMEOUT_MS);
 
   let response: Response;
   try {
-    response = await fetch(`${config.OPENROUTER_BASE_URL}/chat/completions`, {
+    response = await fetchIpv4(`${config.OPENROUTER_BASE_URL}/chat/completions`, {
       method: 'POST',
       signal: controller.signal,
       headers: {
@@ -60,25 +75,32 @@ export async function chatCompletion(
         model,
         messages,
         temperature: opts.temperature ?? 0.4,
-        max_tokens: opts.maxTokens ?? 4000,
+        max_tokens: opts.maxTokens ?? config.AI_MAX_TOKENS,
         ...(opts.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        ...(providerOnly.length > 0
+          ? { provider: { only: providerOnly, allow_fallbacks: config.AI_MODEL_ALLOW_FALLBACKS } }
+          : {}),
       }),
     });
   } catch (err) {
     clearTimeout(timeout);
     if ((err as Error).name === 'AbortError') {
-      throw new AiUnavailableError('A IA demorou demais para responder.');
+      metrics.increment('ai_provider_failures_total', { reason: 'timeout' });
+      throw new AiUnavailableError('A IA demorou demais para responder.', true);
     }
-    throw err;
+    metrics.increment('ai_provider_failures_total', { reason: 'network' });
+    throw new AiUnavailableError('A IA está indisponível no momento.', true);
   }
   clearTimeout(timeout);
 
   if (!response.ok) {
+    metrics.increment('ai_provider_failures_total', { reason: String(response.status) });
     logger.error({ status: response.status }, 'openrouter falhou');
     throw new AiUnavailableError(
       response.status === 429
         ? 'A IA está sobrecarregada no momento. Tente de novo em alguns minutos.'
         : 'A IA está indisponível no momento.',
+      response.status === 429 || response.status >= 500,
     );
   }
 
@@ -102,6 +124,24 @@ export async function chatCompletion(
     latencyMs: Date.now() - startedAt,
     raw: json,
   };
+}
+
+/** Todas as operações usam Hy3; DeepSeek só entra quando o provedor primário
+ * falha, está indisponível, limitado ou devolve resposta vazia. */
+export async function chatCompletion(
+  messages: ChatMessage[],
+  opts: { model?: string; temperature?: number; jsonMode?: boolean; maxTokens?: number; operationId?: string } = {},
+): Promise<CompletionResult> {
+  if (!config.OPENROUTER_API_KEY) {
+    throw new AiUnavailableError('IA não configurada (OPENROUTER_API_KEY ausente).');
+  }
+  try {
+    return await requestCompletion(messages, { ...opts, model: config.AI_MODEL });
+  } catch (primaryError) {
+    if (!(primaryError instanceof AiUnavailableError) || !primaryError.retryable) throw primaryError;
+    logger.warn({ err: primaryError, primaryModel: config.AI_MODEL, fallbackModel: config.AI_FALLBACK_MODEL }, 'modelo primário indisponível; tentando fallback');
+    return requestCompletion(messages, { ...opts, model: config.AI_FALLBACK_MODEL });
+  }
 }
 
 /**
@@ -134,6 +174,11 @@ export interface LogGenerationInput {
   result?: CompletionResult;
   guardrailFlags?: string[];
   reviewStatus?: 'pending' | 'approved' | 'rejected' | 'auto_released';
+  operationId?: string | null;
+  promptVersion?: string;
+  guardrailVersion?: string;
+  decision?: string;
+  fallbackUsed?: boolean;
 }
 
 export async function logGeneration(input: LogGenerationInput): Promise<string> {
@@ -155,6 +200,11 @@ export async function logGeneration(input: LogGenerationInput): Promise<string> 
         completion_tokens: input.result?.completionTokens ?? null,
         cost_usd_micros: input.result?.costUsdMicros ?? null,
         latency_ms: input.result?.latencyMs ?? null,
+        operation_id: input.operationId ?? null,
+        prompt_version: input.promptVersion ?? 's10-11.1',
+        guardrail_version: input.guardrailVersion ?? 's10-11.1',
+        decision: input.decision ?? 'allow',
+        fallback_used: input.fallbackUsed ?? false,
       })
       .select('id')
       .single(),
@@ -167,7 +217,10 @@ export async function logGeneration(input: LogGenerationInput): Promise<string> 
  * consegue queimar centenas de dólares numa madrugada; isto para antes.
  */
 export async function isWithinDailyBudget(): Promise<boolean> {
-  if (config.AI_DAILY_BUDGET_CENTS <= 0) return false;
+  if (config.AI_DAILY_BUDGET_CENTS <= 0 || config.AI_KILL_SWITCH) {
+    metrics.increment('ai_quota_blocked_total', { reason: config.AI_KILL_SWITCH ? 'kill_switch' : 'budget_disabled' });
+    return false;
+  }
 
   const since = new Date(Date.now() - 86_400_000).toISOString();
   const { data, error } = await db
@@ -184,5 +237,7 @@ export async function isWithinDailyBudget(): Promise<boolean> {
     (sum, r) => sum + ((r as { cost_usd_micros: number | null }).cost_usd_micros ?? 0),
     0,
   );
-  return spentMicros / 10_000 < config.AI_DAILY_BUDGET_CENTS;
+  const allowed = spentMicros / 10_000 < config.AI_DAILY_BUDGET_CENTS;
+  metrics.increment(allowed ? 'ai_quota_allowed_total' : 'ai_quota_blocked_total', { reason: allowed ? 'within_budget' : 'budget_exhausted' });
+  return allowed;
 }

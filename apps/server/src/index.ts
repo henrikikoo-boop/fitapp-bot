@@ -1,8 +1,14 @@
+import dns from 'node:dns';
 import { config, features, loadVaultSecrets, refreshFeatures } from './config.js';
 import { logger } from './lib/logger.js';
 import { buildServer } from './server.js';
 import { registerTelegramWebhook } from './messaging/telegram.js';
 import { startScheduler, stopScheduler } from './jobs/scheduler.js';
+
+// O VPS anuncia IPv6 para Telegram, mas não possui rota IPv6 de saída.
+// Sem isto o Undici tenta IPv6 primeiro, expira e o webhook recebe 200 sem
+// conseguir enviar a resposta ao usuário.
+dns.setDefaultResultOrder('ipv4first');
 
 async function main(): Promise<void> {
   await loadVaultSecrets();

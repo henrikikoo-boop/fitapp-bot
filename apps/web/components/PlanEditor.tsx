@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, type Plan } from '@/lib/api';
 
 const EMPTY_DIET = {
@@ -24,6 +24,18 @@ const EMPTY_WORKOUT = {
   ],
   notes: '',
 };
+
+interface PlanTemplate {
+  id: string;
+  code: string;
+  kind: 'diet' | 'workout';
+  title: string;
+  content: Record<string, unknown>;
+  target_kcal: number | null;
+  target_protein_g: number | null;
+  target_carbs_g: number | null;
+  target_fat_g: number | null;
+}
 
 /**
  * Editor de plano.
@@ -53,8 +65,35 @@ export function PlanEditor({
     JSON.stringify(plan?.content ?? (kind === 'diet' ? EMPTY_DIET : EMPTY_WORKOUT), null, 2),
   );
   const [targetKcal, setTargetKcal] = useState(plan?.target_kcal?.toString() ?? '');
+  const [targetProtein, setTargetProtein] = useState(plan?.target_protein_g?.toString() ?? '');
+  const [targetCarbs, setTargetCarbs] = useState(plan?.target_carbs_g?.toString() ?? '');
+  const [targetFat, setTargetFat] = useState(plan?.target_fat_g?.toString() ?? '');
+  const [templates, setTemplates] = useState<PlanTemplate[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (plan) return;
+    api<{ templates: PlanTemplate[] }>(`/plan-templates?kind=${kind}`)
+      .then((result) => setTemplates(result.templates))
+      .catch(() => setTemplates([]));
+  }, [kind, plan]);
+
+  function applyTemplate(code: string) {
+    const template = templates.find((item) => item.code === code);
+    if (!template) {
+      setTitle(kind === 'diet' ? 'Plano alimentar' : 'Plano de treino');
+      setJson(JSON.stringify(kind === 'diet' ? EMPTY_DIET : EMPTY_WORKOUT, null, 2));
+      setTargetKcal(''); setTargetProtein(''); setTargetCarbs(''); setTargetFat('');
+      return;
+    }
+    setTitle(template.title);
+    setJson(JSON.stringify(template.content, null, 2));
+    setTargetKcal(template.target_kcal?.toString() ?? '');
+    setTargetProtein(template.target_protein_g?.toString() ?? '');
+    setTargetCarbs(template.target_carbs_g?.toString() ?? '');
+    setTargetFat(template.target_fat_g?.toString() ?? '');
+  }
 
   async function save(publish: boolean) {
     setError(null);
@@ -75,10 +114,21 @@ export function PlanEditor({
 
     setBusy(true);
     try {
+      const optionalNumber = (value: string, label: string): number | null => {
+        if (!value.trim()) return null;
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed)) throw new Error(`${label} inválido.`);
+        return parsed;
+      };
       const payload = {
         title,
         content,
-        ...(kind === 'diet' && targetKcal ? { targetKcal: Number(targetKcal) } : {}),
+        ...(kind === 'diet' ? {
+          targetKcal: optionalNumber(targetKcal, 'Alvo calórico'),
+          targetProteinG: optionalNumber(targetProtein, 'Proteína'),
+          targetCarbsG: optionalNumber(targetCarbs, 'Carboidratos'),
+          targetFatG: optionalNumber(targetFat, 'Gorduras'),
+        } : {}),
       };
 
       // Editar um plano ativo cria uma versão nova em vez de sobrescrever: o
@@ -94,6 +144,9 @@ export function PlanEditor({
           });
 
       if (publish) {
+        if (saved.plan.ai_generation_id) {
+          await api(`/plans/${saved.plan.id}/approve`, { method: 'POST' });
+        }
         await api(`/plans/${saved.plan.id}/publish`, { method: 'POST' });
       }
 
@@ -117,21 +170,40 @@ export function PlanEditor({
 
       {error && <div className="alert alert-error">{error}</div>}
 
+      {!plan && templates.length > 0 && (
+        <div className="field">
+          <label htmlFor="plan-template">Começar de um template</label>
+          <select id="plan-template" defaultValue="" onChange={(event) => applyTemplate(event.target.value)}>
+            <option value="">Em branco</option>
+            {templates.map((template) => <option key={template.code} value={template.code}>{template.title}</option>)}
+          </select>
+          <div className="small muted" style={{ marginTop: 5 }}>Você pode editar todo o conteúdo antes de salvar ou publicar.</div>
+        </div>
+      )}
+
       <div className="field">
         <label htmlFor="plan-title">Título</label>
         <input id="plan-title" value={title} onChange={(e) => setTitle(e.target.value)} />
       </div>
 
       {kind === 'diet' && (
-        <div className="field">
-          <label htmlFor="plan-kcal">Alvo calórico (kcal/dia)</label>
-          <input
-            id="plan-kcal"
-            type="number"
-            value={targetKcal}
-            onChange={(e) => setTargetKcal(e.target.value)}
-            placeholder="ex: 1900"
-          />
+        <div className="grid grid-2">
+          <div className="field">
+            <label htmlFor="plan-kcal">Alvo calórico (kcal/dia)</label>
+            <input id="plan-kcal" type="number" value={targetKcal} onChange={(e) => setTargetKcal(e.target.value)} placeholder="ex: 1900" />
+          </div>
+          <div className="field">
+            <label htmlFor="plan-protein">Proteína (g/dia)</label>
+            <input id="plan-protein" type="number" min="0" value={targetProtein} onChange={(e) => setTargetProtein(e.target.value)} placeholder="ex: 120" />
+          </div>
+          <div className="field">
+            <label htmlFor="plan-carbs">Carboidratos (g/dia)</label>
+            <input id="plan-carbs" type="number" min="0" value={targetCarbs} onChange={(e) => setTargetCarbs(e.target.value)} placeholder="ex: 170" />
+          </div>
+          <div className="field">
+            <label htmlFor="plan-fat">Gorduras (g/dia)</label>
+            <input id="plan-fat" type="number" min="0" value={targetFat} onChange={(e) => setTargetFat(e.target.value)} placeholder="ex: 50" />
+          </div>
         </div>
       )}
 

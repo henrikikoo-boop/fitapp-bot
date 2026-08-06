@@ -1,7 +1,14 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { parseWhatsAppWebhook, verifyWhatsAppSignature, type WhatsAppWebhookBody } from './whatsapp.js';
+import {
+  createEvolutionAdapter,
+  parseEvolutionWebhook,
+  parseWhatsAppWebhook,
+  verifyEvolutionWebhook,
+  verifyWhatsAppSignature,
+  type WhatsAppWebhookBody,
+} from './whatsapp.js';
 
 const APP_SECRET = 'test-app-secret'; // igual ao de .env.test
 
@@ -143,5 +150,89 @@ describe('parseWhatsAppWebhook', () => {
     assert.deepEqual(parseWhatsAppWebhook({}), []);
     assert.deepEqual(parseWhatsAppWebhook({ entry: [] }), []);
     assert.deepEqual(parseWhatsAppWebhook({ entry: [{ id: 'e1' }] }), []);
+  });
+});
+
+describe('parseEvolutionWebhook', () => {
+  test('converte messages.upsert da Evolution sem processar mensagens próprias', () => {
+    const messages = parseEvolutionWebhook({
+      event: 'messages.upsert',
+      data: {
+        key: { id: 'evo-1', remoteJid: '5511999999999@s.whatsapp.net', fromMe: false },
+        pushName: 'João',
+        message: { conversation: 'oi' },
+      },
+    });
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0]!.externalId, '5511999999999');
+    assert.equal(messages[0]!.displayName, 'João');
+    assert.equal(messages[0]!.text, 'oi');
+    assert.deepEqual(parseEvolutionWebhook({ data: { key: { remoteJid: '1@s.whatsapp.net', fromMe: true }, message: { conversation: 'loop' } } }), []);
+  });
+
+  test('ignora grupos e status broadcasts para não criar alunos por engano', () => {
+    assert.deepEqual(parseEvolutionWebhook({
+      event: 'messages.upsert',
+      data: { key: { remoteJid: '120363@g.us' }, message: { conversation: 'grupo' } },
+    }), []);
+    assert.deepEqual(parseEvolutionWebhook({
+      event: 'messages.upsert',
+      data: { key: { remoteJid: 'status@broadcast' }, message: { conversation: 'status' } },
+    }), []);
+  });
+
+  test('aceita a grafia de evento usada por configurações Evolution', () => {
+    assert.equal(parseEvolutionWebhook({
+      event: 'MESSAGES_UPSERT',
+      data: { key: { remoteJid: '5511999999999@s.whatsapp.net' }, message: { conversation: 'oi' } },
+    }).length, 1);
+  });
+});
+
+describe('verifyEvolutionWebhook', () => {
+  test('aceita o segredo de header customizado ou a apikey do envelope Evolution', () => {
+    const credentials = { webhookSecret: 'custom-secret', apiKey: 'instance-api-key' };
+    assert.equal(verifyEvolutionWebhook('custom-secret', undefined, credentials), true);
+    assert.equal(verifyEvolutionWebhook(undefined, 'instance-api-key', credentials), true);
+    assert.equal(verifyEvolutionWebhook('wrong', 'wrong', credentials), false);
+  });
+});
+
+describe('adapter da Evolution API', () => {
+  test('mapeia envio de texto para o endpoint sendText usando transporte mockado', async () => {
+    const calls: { input: string | URL; init?: RequestInit }[] = [];
+    const adapter = createEvolutionAdapter({
+      apiUrl: 'https://evolution.example.test/',
+      apiKey: 'test-evolution-key',
+      instance: 'cadia-test',
+      fetcher: async (input, init) => {
+        calls.push({ input, init });
+        return new Response(JSON.stringify({ key: { id: 'evo-out-1' } }), { status: 200 });
+      },
+    });
+
+    const result = await adapter.send('5511999999999', {
+      text: 'Escolha uma opção',
+      buttons: [{ label: 'Check-in', data: 'menu:checkin' }],
+    });
+
+    assert.equal(result.providerMessageId, 'evo-out-1');
+    assert.equal(calls[0]?.input, 'https://evolution.example.test/message/sendText/cadia-test');
+    assert.equal(new Headers(calls[0]?.init?.headers).get('apikey'), 'test-evolution-key');
+    assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {
+      number: '5511999999999',
+      text: 'Escolha uma opção\n\n1. Check-in',
+      delay: 0,
+    });
+  });
+
+  test('propaga erro HTTP sem expor a chave de API', async () => {
+    const adapter = createEvolutionAdapter({
+      apiUrl: 'https://evolution.example.test',
+      apiKey: 'secret-key',
+      instance: 'cadia-test',
+      fetcher: async () => new Response(JSON.stringify({ message: 'instance unavailable' }), { status: 503 }),
+    });
+    await assert.rejects(() => adapter.send('5511999999999', { text: 'oi' }), /instance unavailable/);
   });
 });

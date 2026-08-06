@@ -1,4 +1,5 @@
 import { db } from '../lib/db.js';
+import { metrics } from '../observability/metrics.js';
 import { isWhisperConfigured, transcribeWhisper, type WhisperInput, type WhisperResult } from '../whisper/adapter.js';
 import type { ResolvedEntitlements } from './entitlements.js';
 
@@ -36,7 +37,11 @@ export function assertProviderEntitlement(entitlements: ResolvedEntitlements, ca
 export async function reserveProviderUsage(input: { studentId?: string; coachId?: string; capability: ProviderCapability; quotaKey: ProviderQuotaKey; units: number; operationId: string }): Promise<BillingReservation> {
   assertProviderQuotaMapping(input.capability, input.quotaKey);
   const result = await db.rpc('billing_authorize_usage_v2', { p_student_id: input.studentId ?? null, p_coach_id: input.coachId ?? null, p_capability: input.capability, p_quota_key: input.quotaKey, p_units: input.units, p_operation_id: input.operationId });
-  if (result.error) throwProviderError(result.error);
+  if (result.error) {
+    metrics.increment('billing_quota_denied_total', { capability: input.capability, quota: input.quotaKey });
+    throwProviderError(result.error);
+  }
+  metrics.increment('billing_quota_reserved_total', { capability: input.capability, quota: input.quotaKey });
   return parseBillingReservation(result.data);
 }
 export async function storeProviderResult(reservation: BillingReservation, operationId: string, operationResult: unknown): Promise<void> {

@@ -14,6 +14,7 @@ import {
 } from '../repos/students.js';
 import {
   computeProgress, listCheckins, listMeasurements,
+  listSkinfoldAssessments,
   recordMeasurement, recordSkinfoldAssessment,
   todayInTimezone, upsertCheckin,
 } from '../repos/tracking.js';
@@ -1494,13 +1495,14 @@ async function acceptAiPlan(ctx: StudentContext, planId: string): Promise<Outbou
 
 async function showProgress(ctx: StudentContext): Promise<OutboundMessage[]> {
   const periodDays = 30;
-  const [checkins, measurements] = await Promise.all([
+  const [checkins, measurements, skinfolds] = await Promise.all([
     listCheckins(ctx.student.id, periodDays),
     listMeasurements(ctx.student.id, 100),
+    listSkinfoldAssessments(ctx.student.id, 20),
   ]);
 
   const stats = computeProgress(checkins, measurements, periodDays);
-  if (stats.checkinCount === 0 && measurements.length === 0) {
+  if (stats.checkinCount === 0 && measurements.length === 0 && skinfolds.length === 0) {
     return [
       {
         text: 'Ainda não tenho dados seus. Manda /checkin ou /peso para começarmos a série.',
@@ -1510,7 +1512,14 @@ async function showProgress(ctx: StudentContext): Promise<OutboundMessage[]> {
   }
 
   const messages: OutboundMessage[] = [
-    { text: formatProgress(stats, periodDays), parseMode: 'markdown' },
+    {
+      text: formatProgress(stats, periodDays, {
+        latestMeasurement: measurements[0] ?? null,
+        previousMeasurement: measurements[1] ?? null,
+        latestSkinfold: skinfolds[0] ?? null,
+      }),
+      parseMode: 'markdown',
+    },
   ];
 
   if (features.ai && ctx.student.profile !== 'coached' && stats.checkinCount >= 3) {

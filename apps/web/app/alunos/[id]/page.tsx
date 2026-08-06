@@ -4,11 +4,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { Shell } from '@/components/Shell';
-import { WeightChart } from '@/components/WeightChart';
 import { PlanEditor } from '@/components/PlanEditor';
+import { ProgressReport } from '@/components/ProgressReport';
 import {
   api, formatDate,
-  type Anamnesis, type Checkin, type Measurement, type Plan, type Progress, type SkinfoldAssessment, type Student,
+  type Anamnesis, type BodyComposition, type Checkin, type Measurement, type Plan, type Progress, type SkinfoldAssessment, type Student,
 } from '@/lib/api';
 
 interface Detail {
@@ -18,6 +18,7 @@ interface Detail {
   checkins: Checkin[];
   measurements: Measurement[];
   skinfolds: SkinfoldAssessment[];
+  bodyComposition: BodyComposition | null;
   progress: Progress;
 }
 
@@ -28,6 +29,8 @@ export default function StudentDetailPage() {
   const [summary, setSummary] = useState<string | null>(null);
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [editing, setEditing] = useState<{ kind: 'diet' | 'workout'; plan: Plan | null } | null>(null);
+  const [generating, setGenerating] = useState<'diet' | 'workout' | null>(null);
+  const [generationMessage, setGenerationMessage] = useState<string | null>(null);
 
   const load = useCallback(() => {
     api<Detail>(`/students/${id}`)
@@ -49,6 +52,20 @@ export default function StudentDetailPage() {
     }
   }
 
+  async function generatePlan(kind: 'diet' | 'workout') {
+    setGenerating(kind);
+    setGenerationMessage(null);
+    try {
+      await api(`/students/${id}/ai/${kind}/generate`, { method: 'POST' });
+      setGenerationMessage('Rascunho gerado e enviado para a fila de revisão profissional.');
+      load();
+    } catch (err) {
+      setGenerationMessage(`Não foi possível gerar: ${(err as Error).message}`);
+    } finally {
+      setGenerating(null);
+    }
+  }
+
   if (error) {
     return (
       <Shell>
@@ -65,7 +82,7 @@ export default function StudentDetailPage() {
     );
   }
 
-  const { student, anamnesis, plans, checkins, measurements, skinfolds, progress } = data;
+  const { student, anamnesis, plans, checkins, measurements, skinfolds, bodyComposition, progress } = data;
 
   const weightPoints = [
     ...measurements
@@ -107,35 +124,30 @@ export default function StudentDetailPage() {
         />
       )}
 
-      <div className="grid grid-stats" style={{ marginBottom: 18 }}>
-        <Stat label="Check-ins (30d)" value={String(progress.checkinCount)} hint={`${progress.adherenceRatePct}% dos dias`} />
+      {generationMessage && <div className="alert alert-info" role="status">{generationMessage}</div>}
+
+      <section aria-labelledby="period-summary-title" style={{ marginBottom: 18 }}>
+        <div className="eyebrow" id="period-summary-title" style={{ marginBottom: 8 }}>Resumo dos últimos 30 dias</div>
+        <div className="grid grid-stats">
+        <Stat label="Check-ins" value={String(progress.checkinCount)} hint={`${progress.adherenceRatePct}% dos dias`} />
         <Stat label="Sequência" value={`${progress.currentStreakDays} d`} hint="dias consecutivos" />
+        <Stat label="Treinos concluídos" value={String(progress.workoutsCompleted)} hint="registrados no período" />
         <Stat
-          label="Aderência à dieta"
+          label="Aderência média à dieta"
           value={progress.avgDietAdherencePct !== null ? `${progress.avgDietAdherencePct}%` : '—'}
           hint="média no período"
         />
         <Stat
-          label="Variação de peso"
-          value={
-            progress.weightChangeKg !== null
-              ? `${progress.weightChangeKg > 0 ? '+' : ''}${progress.weightChangeKg} kg`
-              : '—'
-          }
-          hint={
-            progress.firstWeightKg && progress.lastWeightKg
-              ? `${progress.firstWeightKg} → ${progress.lastWeightKg} kg`
-              : 'sem registros'
-          }
+          label="Peso corporal"
+          value={progress.lastWeightKg !== null ? `${progress.lastWeightKg} kg` : '—'}
+          hint={progress.weightChangeKg !== null ? `Evolução: ${progress.weightChangeKg > 0 ? '+' : ''}${progress.weightChangeKg} kg` : 'sem evolução registrada'}
         />
       </div>
+      </section>
 
-      <div className="grid grid-2" style={{ marginBottom: 18 }}>
-        <div className="card">
-          <h2>Evolução do peso</h2>
-          <WeightChart points={weightPoints} />
-        </div>
+      <ProgressReport progress={progress} weightPoints={weightPoints} bodyComposition={bodyComposition} />
 
+      <div className="grid grid-2" style={{ marginTop: 18, marginBottom: 18 }}>
         <div className="card">
           <h2>Anamnese</h2>
           {anamnesis ? <AnamnesisView a={anamnesis} /> : <div className="empty small">Ainda não preenchida.</div>}
@@ -147,11 +159,15 @@ export default function StudentDetailPage() {
           title="Dieta"
           plan={activeDiet}
           onEdit={() => setEditing({ kind: 'diet', plan: activeDiet })}
+          onGenerate={() => void generatePlan('diet')}
+          generating={generating === 'diet'}
         />
         <PlanCard
           title="Treino"
           plan={activeWorkout}
           onEdit={() => setEditing({ kind: 'workout', plan: activeWorkout })}
+          onGenerate={() => void generatePlan('workout')}
+          generating={generating === 'workout'}
         />
       </div>
 
@@ -236,25 +252,36 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
 
 function MeasurementsCard({ measurements }: { measurements: Measurement[] }) {
   const latest = measurements[0];
-  const items = latest
-    ? [
-        ['Cintura', latest.waist_cm, 'cm'],
-        ['Quadril', latest.hip_cm, 'cm'],
-        ['Peito', latest.chest_cm, 'cm'],
-        ['Braço esquerdo relaxado', latest.arm_left_relaxed_cm, 'cm'],
-        ['Braço direito relaxado', latest.arm_right_relaxed_cm, 'cm'],
-        ['Braço esquerdo contraído', latest.arm_left_contracted_cm, 'cm'],
-        ['Braço direito contraído', latest.arm_right_contracted_cm, 'cm'],
-        ['Quadríceps esquerdo', latest.thigh_left_cm, 'cm'],
-        ['Quadríceps direito', latest.thigh_right_cm, 'cm'],
-        ['Antebraço esquerdo', latest.forearm_left_cm, 'cm'],
-        ['Antebraço direito', latest.forearm_right_cm, 'cm'],
-        ['Braço legado', latest.arm_cm, 'cm'],
-        ['Coxa legada', latest.thigh_cm, 'cm'],
-        ['Panturrilha esquerda', latest.calf_left_cm, 'cm'],
-        ['Panturrilha direita', latest.calf_right_cm, 'cm'],
-      ] as const
-    : [];
+  const previous = measurements[1];
+  const items: { label: string; key: keyof Measurement; unit: string }[] = [
+    { label: 'Peso corporal', key: 'weight_kg', unit: 'kg' },
+    { label: 'Gordura corporal registrada', key: 'body_fat_pct', unit: '%' },
+    { label: 'Cintura', key: 'waist_cm', unit: 'cm' },
+    { label: 'Quadril', key: 'hip_cm', unit: 'cm' },
+    { label: 'Peito', key: 'chest_cm', unit: 'cm' },
+    { label: 'Braço esquerdo relaxado', key: 'arm_left_relaxed_cm', unit: 'cm' },
+    { label: 'Braço direito relaxado', key: 'arm_right_relaxed_cm', unit: 'cm' },
+    { label: 'Braço esquerdo contraído', key: 'arm_left_contracted_cm', unit: 'cm' },
+    { label: 'Braço direito contraído', key: 'arm_right_contracted_cm', unit: 'cm' },
+    { label: 'Coxa esquerda', key: 'thigh_left_cm', unit: 'cm' },
+    { label: 'Coxa direita', key: 'thigh_right_cm', unit: 'cm' },
+    { label: 'Antebraço esquerdo', key: 'forearm_left_cm', unit: 'cm' },
+    { label: 'Antebraço direito', key: 'forearm_right_cm', unit: 'cm' },
+    { label: 'Panturrilha esquerda', key: 'calf_left_cm', unit: 'cm' },
+    { label: 'Panturrilha direita', key: 'calf_right_cm', unit: 'cm' },
+    { label: 'Pescoço', key: 'neck_cm', unit: 'cm' },
+  ];
+
+  function valueOf(measurement: Measurement | undefined, key: keyof Measurement): number | null {
+    const value = measurement?.[key];
+    return typeof value === 'number' ? value : null;
+  }
+
+  function delta(current: number | null, old: number | null): string {
+    if (current === null || old === null) return '—';
+    const change = Number((current - old).toFixed(1));
+    return `${change > 0 ? '+' : ''}${change}`;
+  }
 
   return (
     <div className="card">
@@ -263,19 +290,14 @@ function MeasurementsCard({ measurements }: { measurements: Measurement[] }) {
         <div className="empty small">Nenhuma medida registrada.</div>
       ) : (
         <>
-          <div className="small muted" style={{ marginBottom: 10 }}>
-            Última coleta: {formatDate(latest.measured_at)}
-          </div>
-          <dl style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '6px 16px', margin: 0 }}>
-            {items.map(([label, value, unit]) => (
-              <div key={label} style={{ display: 'contents' }}>
-                <dt className="muted small">{label}</dt>
-                <dd style={{ margin: 0 }}>
-                  {value !== null ? `${value} ${unit}` : '—'}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <div className="small muted" style={{ marginBottom: 10 }}>Última coleta: {formatDate(latest.measured_at)}{previous ? ` · anterior: ${formatDate(previous.measured_at)}` : ''}</div>
+          <div className="table-wrap"><table className="measurements-table"><thead><tr><th>Medida</th><th className="num">Atual</th><th className="num">Anterior</th><th className="num">Variação</th></tr></thead><tbody>
+            {items.map((item) => {
+              const current = valueOf(latest, item.key);
+              const old = valueOf(previous, item.key);
+              return <tr key={item.key}><td>{item.label}</td><td className="num">{current === null ? '—' : `${current} ${item.unit}`}</td><td className="num muted">{old === null ? '—' : `${old} ${item.unit}`}</td><td className={`num ${current !== null && old !== null && current !== old ? 'measurement-delta' : 'muted'}`}>{current === null || old === null ? '—' : `${delta(current, old)} ${item.unit}`}</td></tr>;
+            })}
+          </tbody></table></div>
         </>
       )}
     </div>
@@ -331,18 +353,25 @@ function PlanCard({
   title,
   plan,
   onEdit,
+  onGenerate,
+  generating,
 }: {
   title: string;
   plan: Plan | null;
   onEdit: () => void;
+  onGenerate: () => void;
+  generating: boolean;
 }) {
   return (
     <div className="card">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
         <h2 style={{ margin: 0 }}>{title}</h2>
-        <button className="btn" onClick={onEdit}>
-          {plan ? 'Editar' : 'Criar'}
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <button className="btn" onClick={onGenerate} disabled={generating}>{generating ? 'Gerando…' : `Gerar ${title.toLowerCase()} por IA`}</button>
+          <button className="btn btn-primary" onClick={onEdit} aria-label={`${plan ? 'Editar' : 'Adicionar'} ${title.toLowerCase()} para este aluno`}>
+            {plan ? `Editar ${title.toLowerCase()}` : `Adicionar ${title.toLowerCase()}`}
+          </button>
+        </div>
       </div>
 
       {plan ? (

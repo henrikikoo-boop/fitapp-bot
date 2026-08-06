@@ -17,9 +17,22 @@ app.rafiqueai.com.br {
 		reverse_proxy server:3000
 	}
 
-	handle /health {
+	# Versioned API and operational metrics must not fall through to Next.js.
+	handle /v1/* {
 		reverse_proxy server:3000
 	}
+
+	handle /metrics {
+		reverse_proxy server:3000
+	}
+
+		 handle /health {
+			reverse_proxy server:3000
+		}
+
+		handle /ready {
+			reverse_proxy server:3000
+		}
 
 	# Todo o resto é o painel Next.js.
 	handle {

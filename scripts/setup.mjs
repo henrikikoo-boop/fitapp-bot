@@ -181,6 +181,30 @@ if (!process.env.STRIPE_SECRET_KEY) {
       ok(`${p.code}: ${(p.amount_cents / 100).toFixed(2)} ${p.currency.toUpperCase()} → ${price.id}`);
     }
 
+    // Catálogo comercial novo. Aluno PRO é gratuito e não precisa de Price.
+    const { rows: catalogPlans } = await client.query(
+      "select code, name, description, price_cents, currency, stripe_price_id from billing_plans where active and price_cents > 0",
+    );
+    for (const p of catalogPlans) {
+      if (p.stripe_price_id) {
+        try {
+          await stripe.prices.retrieve(p.stripe_price_id);
+          skip(`${p.code}: preço do catálogo já configurado`);
+          continue;
+        } catch {
+          warn(`${p.code}: price_id do catálogo inválido nesta conta; recriando`);
+        }
+      }
+      const existing = await stripe.prices.list({ lookup_keys: [`cadia_${p.code}`], limit: 1 });
+      let price = existing.data[0];
+      if (!price) {
+        const product = await stripe.products.create({ name: p.name, description: p.description ?? undefined, metadata: { code: p.code, catalog: 'billing_plans' } });
+        price = await stripe.prices.create({ product: product.id, unit_amount: p.price_cents, currency: p.currency, recurring: { interval: 'month' }, lookup_key: `cadia_${p.code}` });
+      }
+      await client.query('update billing_plans set stripe_product_id = $1, stripe_price_id = $2 where code = $3 and active', [typeof price.product === 'string' ? price.product : price.product?.id ?? null, price.id, p.code]);
+      ok(`${p.code}: ${(p.price_cents / 100).toFixed(2)} ${p.currency.toUpperCase()} → ${price.id}`);
+    }
+
     // --- webhook ---
     const publicUrl = process.env.PUBLIC_URL?.replace(/\/$/, '');
     if (!publicUrl) {
@@ -194,6 +218,9 @@ if (!process.env.STRIPE_SECRET_KEY) {
         'customer.subscription.deleted',
         'invoice.paid',
         'invoice.payment_failed',
+        'charge.refunded',
+        'charge.dispute.created',
+        'charge.dispute.closed',
       ];
 
       const list = await stripe.webhookEndpoints.list({ limit: 100 });

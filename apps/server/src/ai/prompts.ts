@@ -39,7 +39,7 @@ Formato de saída (JSON):
       "name": "Café da manhã",
       "time": "07:00",
       "items": [
-        { "food": "Ovo mexido", "qty": 2, "unit": "unidade", "kcal": 140, "p": 12, "c": 1, "f": 10 }
+        { "food": "Ovo mexido", "qty": 2, "unit": "unidade" }
       ],
       "notes": "observação opcional"
     }
@@ -47,8 +47,9 @@ Formato de saída (JSON):
   "notes": "orientações gerais, hidratação, como substituir alimentos"
 }
 
-Monte entre 4 e 6 refeições. A soma das calorias dos itens deve ficar dentro de
-5% do alvo informado. Prefira alimentos acessíveis e comuns no Brasil.
+Monte entre 4 e 6 refeições. Não informe calorias, proteínas, carboidratos ou
+gorduras dos itens: esses números são calculados e controlados pelo servidor.
+Prefira alimentos acessíveis e comuns no Brasil.
 `.trim();
 
 export const WORKOUT_SYSTEM_PROMPT = `

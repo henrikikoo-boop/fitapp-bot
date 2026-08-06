@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Cadia — Painel do Coach',
+  title: 'Ascenda — Painel do Coach',
   description: 'Acompanhamento de alunos, prescrições e gestão financeira.',
 };
 

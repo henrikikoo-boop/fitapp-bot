@@ -3,12 +3,13 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Shell } from '@/components/Shell';
-import { api, formatBRL, formatDate, type FinanceSummary, type Student } from '@/lib/api';
+import { api, apiV1, formatBRL, formatDate, type FinanceSummary, type Student } from '@/lib/api';
 
 interface Overview {
   students: Student[];
   finance: FinanceSummary | null;
   pendingReviews: number;
+  coachSummary?: Awaited<ReturnType<typeof apiV1.getCoachSummary>>;
 }
 
 export default function OverviewPage() {
@@ -19,12 +20,13 @@ export default function OverviewPage() {
     // Promise.all porque os três painéis são independentes; em série, a tela
     // esperaria a soma das latências em vez da maior delas.
     Promise.all([
-      api<{ students: Student[] }>('/students'),
+      apiV1.listStudents(),
       api<FinanceSummary>('/finance/summary').catch(() => null),
       api<{ plans: unknown[] }>('/review-queue').catch(() => ({ plans: [] })),
+      apiV1.getCoachSummary().catch(() => null),
     ])
-      .then(([s, f, r]) =>
-        setData({ students: s.students, finance: f, pendingReviews: r.plans.length }),
+      .then(([s, f, r, coachSummary]) =>
+        setData({ students: s.students, finance: f, pendingReviews: coachSummary?.counters.pending_reviews ?? r.plans.length, coachSummary: coachSummary ?? undefined }),
       )
       .catch((err) => setError(err.message));
   }, []);
@@ -43,6 +45,12 @@ export default function OverviewPage() {
 
       {data && (
         <>
+          {data.coachSummary && <div className="grid grid-stats" style={{ marginBottom: 22 }}>
+            <StatCard label="Alunos ativos" value={String(data.coachSummary.counters.active_students)} hint="carteira com consentimento ativo" />
+            <StatCard label="Em risco" value={String(data.coachSummary.counters.at_risk)} hint="regra explícita e auditável" />
+            <StatCard label="Mensagens" value={String(data.coachSummary.counters.unread_messages)} hint="aguardando resposta" />
+            <StatCard label="Revisões" value={String(data.coachSummary.counters.pending_reviews)} hint="rascunhos não publicados" />
+          </div>}
           <div className="grid grid-stats" style={{ marginBottom: 22 }}>
             <StatCard
               label="Alunos ativos"

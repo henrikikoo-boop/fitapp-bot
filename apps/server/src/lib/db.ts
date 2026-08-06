@@ -30,6 +30,7 @@ export interface Coach {
 
 export interface Student {
   id: string;
+  auth_user_id?: string | null;
   coach_id: string | null;
   profile: StudentProfile;
   status: StudentStatus;
@@ -42,6 +43,9 @@ export interface Student {
   locale: string;
   terms_accepted_at: string | null;
   health_disclaimer_ack_at: string | null;
+  privacy_consent_at?: string | null;
+  data_processing_consent_at?: string | null;
+  communications_consent_at?: string | null;
   last_seen_at: string | null;
   created_at: string;
 }
@@ -172,6 +176,8 @@ export interface Plan {
   created_by: AuthorKind;
   created_by_coach_id: string | null;
   ai_generation_id: string | null;
+  ai_original_content?: PlanContent | null;
+  review_diff?: Record<string, unknown> | null;
   approved_by_coach_id: string | null;
   approved_at: string | null;
   starts_on: string | null;

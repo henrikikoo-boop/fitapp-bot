@@ -1,6 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  transpilePackages: ['@fitapp/contracts', '@fitapp/sdk'],
   // O painel é 100% autenticado; nada aqui deve ser cacheado em CDN.
   headers: async () => [
     {

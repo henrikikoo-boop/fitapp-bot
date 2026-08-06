@@ -9,16 +9,48 @@ import {
   type TelegramUpdate,
 } from './messaging/telegram.js';
 import {
-  parseWhatsAppWebhook, verifyWhatsAppChallenge, verifyWhatsAppSignature, whatsappAdapter,
+  parseEvolutionWebhook, parseWhatsAppWebhook, verifyEvolutionWebhook, verifyWhatsAppChallenge, verifyWhatsAppSignature, whatsappAdapter,
   type WhatsAppWebhookBody,
 } from './messaging/whatsapp.js';
 import { constructWebhookEvent, handleStripeEvent } from './billing/stripe.js';
 import { registerApiRoutes } from './api/routes.js';
+import { registerHealthRoute } from './api/health.js';
+import { registerV1Routes } from './api/v1.js';
+import { registerMetricsRoute } from './api/metrics.js';
+import { metrics } from './observability/metrics.js';
+import { claimWebhookDelivery } from './repos/phase4.js';
+import { db } from './lib/db.js';
+import { randomUUID } from 'node:crypto';
 
 const adapters: Record<string, ChannelAdapter> = {
   telegram: telegramAdapter,
   whatsapp: whatsappAdapter,
 };
+
+const volatileWebhookIds = new Set<string>();
+
+/** Durable claim when migration 0016 is available, bounded memory fallback otherwise. */
+async function shouldProcessWebhook(provider: string, eventId: string | undefined, payload: unknown): Promise<boolean> {
+  if (!eventId) return true;
+  try {
+    const firstDelivery = await claimWebhookDelivery({ provider, externalEventId: eventId, payload });
+    if (!firstDelivery) metrics.increment('webhook_duplicates_total', { provider });
+    return firstDelivery;
+  } catch (err) {
+    // Keep legacy webhook availability if the additive table is not deployed.
+    // The fallback is process-local and intentionally not presented as durable.
+    logger.warn({ err, provider }, 'idempotência durável de webhook indisponível');
+    metrics.increment('webhook_idempotency_fallback_total', { provider });
+    const key = `${provider}:${eventId}`;
+    if (volatileWebhookIds.has(key)) {
+      metrics.increment('webhook_duplicates_total', { provider });
+      return false;
+    }
+    volatileWebhookIds.add(key);
+    if (volatileWebhookIds.size > 10_000) volatileWebhookIds.delete(volatileWebhookIds.values().next().value as string);
+    return true;
+  }
+}
 
 /**
  * Processa uma mensagem e entrega as respostas.
@@ -80,11 +112,21 @@ export async function buildServer(): Promise<FastifyInstance> {
     logger: logger as FastifyBaseLogger,
     trustProxy: true,
     bodyLimit: 2 * 1024 * 1024,
+    genReqId: () => randomUUID(),
   });
 
   // O painel (Next.js) e a API rodam em hosts diferentes no modo túnel.
   // Sem CORS o browser bloqueia o fetch e a tela fica "Failed to fetch".
   app.addHook('onRequest', async (request, reply) => {
+    (request as FastifyRequestWithStart).phase4StartedAt = Date.now();
+    const suppliedCorrelation = request.headers['x-correlation-id'];
+    const correlationId = typeof suppliedCorrelation === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(suppliedCorrelation)
+      ? suppliedCorrelation
+      : request.id;
+    (request as FastifyRequestWithStart).correlationId = correlationId;
+    reply.header('X-Request-Id', request.id);
+    reply.header('X-Correlation-Id', correlationId);
+    reply.header('X-Release-Id', config.RELEASE_ID);
     const origin = request.headers.origin;
     if (isAllowedOrigin(origin)) {
       reply.header('Access-Control-Allow-Origin', origin);
@@ -95,6 +137,18 @@ export async function buildServer(): Promise<FastifyInstance> {
     if (request.method === 'OPTIONS') {
       return reply.code(204).send();
     }
+  });
+
+  app.addHook('onResponse', async (request, reply) => {
+    const route = request.routeOptions.url ?? 'unknown';
+    const startedAt = Number((request as FastifyRequestWithStart).phase4StartedAt ?? Date.now());
+    metrics.increment('http_requests_total', {
+      method: request.method,
+      route,
+      status: reply.statusCode,
+    });
+    metrics.observe('http_request_duration_ms', Date.now() - startedAt, { route });
+    request.log.info({ requestId: request.id, correlationId: (request as FastifyRequestWithStart).correlationId, route, statusCode: reply.statusCode }, 'request complete');
   });
 
   // Stripe e Meta assinam o corpo *cru*. Se o Fastify fizer o parse antes, a
@@ -112,11 +166,13 @@ export async function buildServer(): Promise<FastifyInstance> {
     },
   );
 
-  app.get('/health', async () => ({
-    status: 'ok',
-    features,
-    version: process.env.npm_package_version ?? '0.1.0',
-  }));
+  registerHealthRoute(app, '', {
+    checkDatabase: async () => {
+      const { error } = await db.from('coaches').select('id').limit(1);
+      return !error;
+    },
+  });
+  registerMetricsRoute(app);
 
   // --- Telegram -------------------------------------------------------------
 
@@ -130,6 +186,10 @@ export async function buildServer(): Promise<FastifyInstance> {
 
       const update = request.body as TelegramUpdate;
 
+      if (!(await shouldProcessWebhook('telegram', Number.isInteger(update.update_id) ? String(update.update_id) : undefined, update))) {
+        return reply.code(200).send({ ok: true, duplicate: true });
+      }
+
       const callbackId = extractCallbackQueryId(update);
       if (callbackId) void answerCallbackQuery(callbackId);
 
@@ -142,7 +202,7 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   // --- WhatsApp -------------------------------------------------------------
 
-  if (features.whatsapp) {
+  if (features.whatsappOfficial) {
     app.get('/webhooks/whatsapp', async (request, reply) => {
       const challenge = verifyWhatsAppChallenge(request.query as Record<string, unknown>);
       if (challenge === null) return reply.code(403).send('forbidden');
@@ -159,9 +219,25 @@ export async function buildServer(): Promise<FastifyInstance> {
       }
 
       for (const msg of parseWhatsAppWebhook(request.body as WhatsAppWebhookBody)) {
-        void processInBackground(msg);
+        if (await shouldProcessWebhook('whatsapp', msg.providerMessageId, msg.raw)) void processInBackground(msg);
       }
 
+      return reply.code(200).send({ ok: true });
+    });
+  }
+
+  if (features.evolution) {
+    app.post('/webhooks/evolution', async (request, reply) => {
+      const body = (request.body ?? {}) as Parameters<typeof parseEvolutionWebhook>[0];
+      const customSecret = request.headers['x-evolution-secret'] as string | undefined;
+      const apiKeyHeader = request.headers.apikey as string | undefined;
+      if (!verifyEvolutionWebhook(customSecret, body.apikey ?? apiKeyHeader)) {
+        logger.warn({ ip: request.ip }, 'webhook da Evolution API com segredo inválido');
+        return reply.code(401).send({ ok: false });
+      }
+      for (const msg of parseEvolutionWebhook(body)) {
+        if (await shouldProcessWebhook('evolution', msg.providerMessageId, msg.raw)) void processInBackground(msg);
+      }
       return reply.code(200).send({ ok: true });
     });
   }
@@ -185,10 +261,12 @@ export async function buildServer(): Promise<FastifyInstance> {
 
       try {
         await handleStripeEvent(event);
+        metrics.increment('billing_webhook_processed_total', { event: event.type });
       } catch (err) {
         // 500 faz a Stripe reenviar — que é o que queremos numa falha
         // transitória de banco. A idempotência cobre o reenvio.
         logger.error({ err, eventId: event.id }, 'falha ao processar evento do Stripe');
+        metrics.increment('billing_webhook_failures_total', { event: event.type });
         return reply.code(500).send({ error: 'falha ao processar' });
       }
 
@@ -197,6 +275,12 @@ export async function buildServer(): Promise<FastifyInstance> {
   }
 
   await registerApiRoutes(app);
+  await registerV1Routes(app);
 
   return app;
+}
+
+interface FastifyRequestWithStart {
+  phase4StartedAt?: number;
+  correlationId?: string;
 }

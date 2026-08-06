@@ -5,6 +5,9 @@ FROM node:22-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
+COPY packages/contracts/package.json packages/contracts/
+COPY packages/domain-core/package.json packages/domain-core/
+COPY packages/sdk/package.json packages/sdk/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 

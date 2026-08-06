@@ -25,6 +25,7 @@ const MIGRATIONS = [
   '0003_invites.sql',
   '0008_body_measurements_and_skinfolds.sql',
   '0009_bilateral_calf_measurements.sql',
+  '0016_phase4_operations_sync.sql',
 ];
 
 // Emula o que o Supabase fornece: schema `auth` com uid() lendo o claim do JWT.
@@ -188,6 +189,66 @@ describe('esquema do banco', { skip: !DATABASE_URL ? 'TEST_DATABASE_URL não def
           ),
         /diet_adherence_pct/,
       );
+    });
+  });
+
+  describe('idempotência e sync da Fase 4', () => {
+    test('repete a mesma operação sem duplicar o efeito ou o change-log', async () => {
+      const coach = await makeCoach('Coach Sync');
+      const { rows: students } = await db.query(
+        "insert into students (profile, coach_id) values ('coached',$1) returning id", [coach.id],
+      );
+      const operationId = 'sync-operation-001';
+      const payload = JSON.stringify({ studentId: students[0].id, referenceDate: '2026-08-03', kind: 'daily', weightKg: 80 });
+      const hash = 'a'.repeat(64);
+      const first = await db.query(
+        `select apply_checkin_sync_operation($1, $2, $3, 'upsert', $4::jsonb, null) as result`,
+        [coach.id, operationId, hash, payload],
+      );
+      const second = await db.query(
+        `select apply_checkin_sync_operation($1, $2, $3, 'upsert', $4::jsonb, null) as result`,
+        [coach.id, operationId, hash, payload],
+      );
+
+      assert.deepEqual(second.rows[0].result, first.rows[0].result);
+      const { rows: count } = await db.query(
+        `select count(*)::int as n from checkins c join students s on s.id = c.student_id where s.id = $1`,
+        [students[0].id],
+      );
+      const { rows: changes } = await db.query(
+        `select count(*)::int as n from sync_changes where coach_id = $1 and operation_id = $2`,
+        [coach.id, operationId],
+      );
+      assert.equal(count[0].n, 1);
+      assert.equal(changes[0].n, 1);
+    });
+
+    test('rejeita reutilização da operação com payload diferente e webhook duplicado', async () => {
+      const coach = await makeCoach('Coach Idempotência');
+      const { rows: students } = await db.query(
+        "insert into students (profile, coach_id) values ('coached',$1) returning id", [coach.id],
+      );
+      const base = JSON.stringify({ studentId: students[0].id, referenceDate: '2026-08-04', kind: 'daily' });
+      await db.query(
+        `select apply_checkin_sync_operation($1, 'sync-operation-002', $2, 'upsert', $3::jsonb, null)`,
+        [coach.id, 'b'.repeat(64), base],
+      );
+      await assert.rejects(
+        () => db.query(
+          `select apply_checkin_sync_operation($1, 'sync-operation-002', $2, 'upsert', $3::jsonb, null)`,
+          [coach.id, 'c'.repeat(64), base],
+        ),
+        /operation_id_reused_with_different_payload/,
+      );
+
+      const first = await db.query(
+        `select claim_webhook_delivery('telegram', 'update-001', $1) as claimed`, ['d'.repeat(64)],
+      );
+      const duplicate = await db.query(
+        `select claim_webhook_delivery('telegram', 'update-001', $1) as claimed`, ['d'.repeat(64)],
+      );
+      assert.equal(first.rows[0].claimed, true);
+      assert.equal(duplicate.rows[0].claimed, false);
     });
   });
 
@@ -432,6 +493,24 @@ describe('esquema do banco', { skip: !DATABASE_URL ? 'TEST_DATABASE_URL não def
       } finally {
         await db.query('rollback');
       }
+    });
+
+    test('change-log de outro coach não atravessa o tenant no RLS', async () => {
+      const a = await makeCoach('Coach RLS Sync A');
+      const b = await makeCoach('Coach RLS Sync B');
+      await db.query(
+        `insert into sync_changes (coach_id, entity, entity_id, action, version, operation_id)
+         values ($1, 'checkin', gen_random_uuid(), 'delete', 1, 'rls-a')`, [a.id],
+      );
+      await db.query(
+        `insert into sync_changes (coach_id, entity, entity_id, action, version, operation_id)
+         values ($1, 'checkin', gen_random_uuid(), 'delete', 1, 'rls-b')`, [b.id],
+      );
+      const visible = await asCoach(a.auth_user_id, async () => {
+        const { rows } = await db.query('select operation_id from sync_changes order by operation_id');
+        return rows.map((row: { operation_id: string }) => row.operation_id);
+      });
+      assert.deepEqual(visible, ['rls-a']);
     });
   });
 });

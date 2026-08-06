@@ -3,6 +3,11 @@ import { config } from '../config.js';
 import { db, unwrap, unwrapMaybe, type Student, type SubscriptionStatus } from '../lib/db.js';
 import { DomainError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
+import {
+  recordProfessionalInvoiceLedger,
+  recordStripeAdjustment,
+  redeemProfessionalOrderCoupon,
+} from './commercial.js';
 
 export const stripe = config.STRIPE_SECRET_KEY
   ? new Stripe(config.STRIPE_SECRET_KEY, { apiVersion: '2024-06-20' })
@@ -130,7 +135,25 @@ async function applyEvent(event: Stripe.Event): Promise<void> {
     case 'invoice.paid':
     case 'invoice.payment_failed': {
       const invoice = event.data.object as Stripe.Invoice;
-      await recordInvoice(invoice);
+      await recordInvoice(invoice, event.id);
+      break;
+    }
+
+    case 'charge.refunded': {
+      const charge = event.data.object as Stripe.Charge;
+      await recordStripeAdjustment({ entryType: 'refund', amountCents: charge.amount_refunded, objectId: charge.id, eventId: event.id, paymentIntentId: typeof charge.payment_intent === 'string' ? charge.payment_intent : charge.payment_intent?.id });
+      break;
+    }
+
+    case 'charge.dispute.created': {
+      const dispute = event.data.object as Stripe.Dispute;
+      await recordStripeAdjustment({ entryType: 'chargeback', amountCents: dispute.amount, objectId: dispute.id, eventId: event.id, paymentIntentId: typeof dispute.payment_intent === 'string' ? dispute.payment_intent : dispute.payment_intent?.id });
+      break;
+    }
+
+    case 'charge.dispute.closed': {
+      const dispute = event.data.object as Stripe.Dispute;
+      if (dispute.status === 'won') await recordStripeAdjustment({ entryType: 'chargeback_reversal', amountCents: dispute.amount, objectId: dispute.id, eventId: event.id, paymentIntentId: typeof dispute.payment_intent === 'string' ? dispute.payment_intent : dispute.payment_intent?.id });
       break;
     }
 
@@ -140,6 +163,22 @@ async function applyEvent(event: Stripe.Event): Promise<void> {
 }
 
 async function onCheckoutCompleted(session: Stripe.Checkout.Session, eventCreatedAt = new Date()): Promise<void> {
+  if (session.metadata?.plan_code && session.metadata.coach_id) {
+    const orderId = session.metadata.order_id;
+    const order = orderId
+      ? unwrapMaybe<{ id: string; gross_amount_cents: number; discount_cents: number }>(await db.from('billing_orders').select('id, gross_amount_cents, discount_cents').eq('id', orderId).maybeSingle())
+      : null;
+    if (order) {
+      unwrap(await db.from('billing_orders').update({ status: 'paid', stripe_subscription_id: typeof session.subscription === 'string' ? session.subscription : session.subscription?.id ?? null, updated_at: new Date().toISOString() }).eq('id', order.id).select('id').single());
+      await redeemProfessionalOrderCoupon(order.id, session.metadata.coach_id, session.metadata.coupon_code, order.gross_amount_cents, order.discount_cents);
+    }
+    if (typeof session.subscription === 'string') {
+      const s = requireStripe();
+      await syncSubscription(await s.subscriptions.retrieve(session.subscription), eventCreatedAt);
+    }
+    return;
+  }
+
   const studentId = session.client_reference_id ?? session.metadata?.student_id;
   if (!studentId) {
     logger.warn({ sessionId: session.id }, 'checkout sem student_id');
@@ -178,7 +217,43 @@ async function onCheckoutCompleted(session: Stripe.Checkout.Session, eventCreate
   }
 }
 
+async function syncCatalogSubscription(sub: Stripe.Subscription, eventCreatedAt: Date): Promise<void> {
+  const coachId = sub.metadata?.coach_id;
+  const planCode = sub.metadata?.plan_code;
+  if (!coachId || !planCode) return;
+  const plan = unwrapMaybe<{ id: string; trial_eligible: boolean }>(await db.from('billing_plans').select('id, trial_eligible').eq('code', planCode).eq('active', true).maybeSingle());
+  if (!plan) throw new DomainError('Assinatura Stripe sem plano de catálogo.');
+  const status = sub.status as SubscriptionStatus;
+  const candidate = unwrapMaybe<{ id: string }>(await db.from('subscriptions').select('id').eq('stripe_subscription_id', sub.id).maybeSingle());
+  const values = {
+    coach_id: coachId, product_id: null, status, stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer?.id ?? null,
+    stripe_subscription_id: sub.id,
+    ...(sub.current_period_start ? { current_period_start: new Date(sub.current_period_start * 1000).toISOString() } : {}),
+    ...(sub.current_period_end ? { current_period_end: new Date(sub.current_period_end * 1000).toISOString() } : {}),
+    ...(sub.trial_end ? { trial_ends_at: new Date(sub.trial_end * 1000).toISOString() } : {}),
+    cancel_at_period_end: sub.cancel_at_period_end, stripe_event_created_at: eventCreatedAt.toISOString(), updated_at: new Date().toISOString(),
+  };
+  const local = candidate
+    ? unwrap<{ id: string }>(await db.from('subscriptions').update(values).eq('id', candidate.id).select('id').single())
+    : unwrap<{ id: string }>(await db.from('subscriptions').insert(values).select('id').single());
+  if (sub.metadata?.order_id) {
+    unwrap(await db.from('billing_orders').update({ stripe_subscription_id: sub.id, updated_at: new Date().toISOString() }).eq('id', sub.metadata.order_id).select('id').maybeSingle());
+  }
+  const entitlementStatus = status === 'trialing' ? 'trialing' : status === 'active' ? 'active' : status === 'past_due' ? 'past_due' : 'canceled';
+  const endsAt = sub.current_period_end ? new Date(sub.current_period_end * 1000).toISOString() : null;
+  const entitlement = unwrapMaybe<{ id: string }>(await db.from('billing_entitlements').select('id').eq('source_subscription_id', local.id).maybeSingle());
+  if (entitlement) {
+    unwrap(await db.from('billing_entitlements').update({ plan_id: plan.id, coach_id: coachId, student_id: null, status: entitlementStatus, source: 'purchase', trial_id: null, starts_at: new Date((sub.current_period_start ?? Math.floor(Date.now() / 1000)) * 1000).toISOString(), ends_at: endsAt, source_event_created_at: eventCreatedAt.toISOString(), updated_at: new Date().toISOString() }).eq('id', entitlement.id).select('id').single());
+  } else if (['trialing', 'active', 'past_due'].includes(entitlementStatus)) {
+    unwrap(await db.from('billing_entitlements').insert({ plan_id: plan.id, coach_id: coachId, status: entitlementStatus, source: 'purchase', starts_at: new Date((sub.current_period_start ?? Math.floor(Date.now() / 1000)) * 1000).toISOString(), ends_at: endsAt, source_subscription_id: local.id, source_event_created_at: eventCreatedAt.toISOString() }).select('id').single());
+  }
+}
+
 async function syncSubscription(sub: Stripe.Subscription, eventCreatedAt = new Date()): Promise<void> {
+  if (sub.metadata?.coach_id && sub.metadata?.plan_code) {
+    await syncCatalogSubscription(sub, eventCreatedAt);
+    return;
+  }
   const stripeCustomerId = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id ?? null;
   const stripePriceId = sub.items.data[0]?.price?.id ?? null;
   const metadataStudentId = sub.metadata?.student_id ?? null;
@@ -212,7 +287,7 @@ async function syncSubscription(sub: Stripe.Subscription, eventCreatedAt = new D
     if (student.profile === 'ai') { unwrap(await db.from('students').update({ profile: 'basic' }).eq('id', studentId).select('id').single()); logger.info({ studentId }, 'assinatura encerrada; perfil rebaixado para basic'); }
   }
 }
-async function recordInvoice(invoice: Stripe.Invoice): Promise<void> {
+async function recordInvoice(invoice: Stripe.Invoice, eventId?: string): Promise<void> {
   const stripeSubscriptionId = typeof invoice.subscription === 'string' ? invoice.subscription : invoice.subscription?.id ?? null;
   const stripeCustomerId = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id ?? null;
   const local = stripeSubscriptionId
@@ -228,4 +303,7 @@ async function recordInvoice(invoice: Stripe.Invoice): Promise<void> {
     paid_at: invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : null,
     invoice_url: invoice.hosted_invoice_url ?? null,
   }, { onConflict: 'stripe_invoice_id' }).select('id').single());
+  if (invoice.status === 'paid' && stripeSubscriptionId && eventId) {
+    await recordProfessionalInvoiceLedger({ subscriptionId: stripeSubscriptionId, invoiceId: invoice.id, eventId, amountCents: invoice.amount_paid || invoice.amount_due });
+  }
 }

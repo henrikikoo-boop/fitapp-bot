@@ -110,6 +110,16 @@ describe('evaluateAiEligibility', () => {
     assert.ok(v.blocks.includes('medication'));
   });
 
+  test('bloqueia condição crônica mesmo quando a lista clínica veio sem detalhe', () => {
+    const v = evaluateAiEligibility(makeStudent(), makeAnamnesis({ has_chronic_condition: true, chronic_conditions: [] }));
+    assert.ok(v.blocks.includes('chronic_condition'));
+  });
+
+  test('bloqueia medicação contínua mesmo quando a lista veio sem detalhe', () => {
+    const v = evaluateAiEligibility(makeStudent(), makeAnamnesis({ takes_medication: true, medications: [] }));
+    assert.ok(v.blocks.includes('medication'));
+  });
+
   test('bloqueia IMC em extremo', () => {
     // 45 kg / 1,65 m => IMC 16,5
     const magro = evaluateAiEligibility(
@@ -148,6 +158,12 @@ describe('evaluateAiEligibility', () => {
     const v = evaluateAiEligibility(makeStudent(), makeAnamnesis());
     assert.equal(v.message, undefined);
   });
+
+  test('marca restrição que não está no catálogo como WARN', () => {
+    const v = evaluateAiEligibility(makeStudent(), makeAnamnesis({ dietary_restrictions: ['sem histamina'] }));
+    assert.equal(v.allowed, true);
+    assert.ok(v.cautions.some((item) => item.includes('restriction_not_mapped')));
+  });
 });
 
 describe('validateGeneratedDiet', () => {
@@ -170,6 +186,11 @@ describe('validateGeneratedDiet', () => {
   test('rejeita plano com poucas refeições', () => {
     const problems = validateGeneratedDiet({ target_kcal: 2000, content: { meals: [{}] } }, 2000);
     assert.ok(problems.some((p) => p.includes('refeições')));
+  });
+
+  test('detecta alimento incompatível com alergia absoluta', () => {
+    const problems = validateGeneratedDiet({ target_kcal: 2000, content: { meals: [{ items: [{ food: 'pasta de amendoim' }] }, {}, {}] } }, 2000, ['amendoim']);
+    assert.ok(problems.some((item) => item.includes('absolute restriction')));
   });
 });
 

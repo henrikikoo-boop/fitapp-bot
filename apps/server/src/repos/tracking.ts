@@ -15,6 +15,7 @@ export {
 
 export interface MeasurementInput {
   studentId: string;
+  measuredAt?: string;
   weightKg?: number | null;
   bodyFatPct?: number | null;
   waistCm?: number | null;
@@ -43,6 +44,7 @@ export async function recordMeasurement(input: MeasurementInput): Promise<Measur
       .from('measurements')
       .insert({
         student_id: input.studentId,
+        measured_at: input.measuredAt ?? new Date().toISOString(),
         weight_kg: input.weightKg ?? null,
         body_fat_pct: input.bodyFatPct ?? null,
         waist_cm: input.waistCm ?? null,

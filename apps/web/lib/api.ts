@@ -1,17 +1,26 @@
 'use client';
 
+import { ApiClient, ApiError as SdkApiError } from '@fitapp/sdk';
+import type { StudentsListResponse, CoachSummaryResponse, CoachStudentsResponse, CoachInboxResponse, CoachNotificationPreferences, CoachNotificationPreferencesPatch } from '@fitapp/contracts';
 import { createClient } from './supabase';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
+export class ApiError extends SdkApiError {}
+
+const auth = {
+  getAccessToken: async () => {
+    const { data } = await createClient().auth.getSession();
+    return data.session?.access_token ?? null;
+  },
+  refreshAccessToken: async () => {
+    const { data } = await createClient().auth.refreshSession();
+    return data.session?.access_token ?? null;
+  },
+};
+
+const client = new ApiClient({ baseUrl: `${API_URL}/api`, auth });
+const v1Client = new ApiClient({ baseUrl: `${API_URL}/v1`, auth });
 
 /**
  * Chamada autenticada à API.
@@ -21,29 +30,21 @@ export class ApiError extends Error {
  * de sair, e não vira um 401 na cara do usuário.
  */
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const supabase = createClient();
-  const { data } = await supabase.auth.getSession();
-  const token = data.session?.access_token;
-
-  if (!token) throw new ApiError('sessão expirada', 401);
-
-  const response = await fetch(`${API_URL}/api${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-      ...init?.headers,
-    },
-    cache: 'no-store',
-  });
-
-  if (!response.ok) {
-    const body = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new ApiError(body.error ?? `erro ${response.status}`, response.status);
-  }
-
-  return response.json() as Promise<T>;
+  const { data } = await createClient().auth.getSession();
+  if (!data.session?.access_token) throw new ApiError('sessão expirada', 401);
+  return client.request<T>(path, { ...init, cache: 'no-store' });
 }
+
+/** Typed clients for the additive `/v1` surface; legacy helpers remain above. */
+export const apiV1 = {
+  listStudents: (): Promise<StudentsListResponse> => v1Client.listStudents(),
+  getProfile: () => v1Client.getProfile(),
+  getCoachSummary: (): Promise<CoachSummaryResponse> => v1Client.getCoachSummary(),
+  listCoachStudents: (options: { cursor?: string; limit?: number; q?: string; risk?: string } = {}): Promise<CoachStudentsResponse> => v1Client.listCoachStudents(options),
+  getCoachInbox: (options: { cursor?: string; limit?: number } = {}): Promise<CoachInboxResponse> => v1Client.getCoachInbox(options),
+  getCoachNotificationPreferences: (): Promise<CoachNotificationPreferences> => v1Client.getCoachNotificationPreferences(),
+  updateCoachNotificationPreferences: (input: CoachNotificationPreferencesPatch): Promise<CoachNotificationPreferences> => v1Client.updateCoachNotificationPreferences(input),
+};
 
 // --- tipos compartilhados com a API ------------------------------------------
 
@@ -72,6 +73,8 @@ export interface Plan {
   target_carbs_g: number | null;
   target_fat_g: number | null;
   created_by: 'coach' | 'ai' | 'student' | 'system';
+  ai_generation_id?: string | null;
+  review_diff?: { changed: boolean; changed_fields: string[]; summary: string } | null;
   created_at: string;
   student_name?: string | null;
 }
@@ -157,6 +160,17 @@ export interface Progress {
   firstWeightKg: number | null;
   lastWeightKg: number | null;
   currentStreakDays: number;
+}
+
+export interface BodyComposition {
+  weightKg: number;
+  bodyFatPct: number;
+  fatMassKg: number;
+  fatFreeMassKg: number;
+  measuredAt: string;
+  weightMeasuredAt: string;
+  sum7Mm: number;
+  formulaVersion: string;
 }
 
 export interface FinanceSummary {

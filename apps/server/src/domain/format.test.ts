@@ -2,6 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatDietPlan, formatWorkoutPlan, formatProgress } from './format.js';
 import type { Plan } from '../lib/db.js';
+import type { Measurement, SkinfoldAssessment } from '../lib/db.js';
 import type { ProgressStats } from './progress.js';
 
 function dietPlan(over: Partial<Plan> = {}): Plan {
@@ -125,5 +126,21 @@ describe('formatProgress', () => {
 
   test('usa singular para um dia de sequência', () => {
     assert.match(formatProgress({ ...base, currentStreakDays: 1 }, 30), /1\* dia\b/);
+  });
+
+  test('inclui medidas antropométricas e composição corporal no /progresso', () => {
+    const latest = {
+      measured_at: '2026-08-01T12:00:00Z', weight_kg: 80, waist_cm: 90, hip_cm: 100, chest_cm: 102,
+      arm_left_relaxed_cm: 32, arm_right_relaxed_cm: 33, thigh_left_cm: 58, thigh_right_cm: 59,
+      calf_left_cm: 38, calf_right_cm: 39,
+    } as Measurement;
+    const previous = { ...latest, measured_at: '2026-07-01T12:00:00Z', weight_kg: 82, waist_cm: 94 } as Measurement;
+    const skinfold = { measured_at: '2026-08-01T12:00:00Z', sum7_mm: 120, estimated_body_fat_pct: 20 } as SkinfoldAssessment;
+    const text = formatProgress(base, 30, { latestMeasurement: latest, previousMeasurement: previous, latestSkinfold: skinfold });
+    assert.match(text, /Medidas antropométricas/);
+    assert.match(text, /Cintura: \*90 cm\* \(-4 cm\)/);
+    assert.match(text, /Soma das 7 dobras: \*120 mm\*/);
+    assert.match(text, /Massa gorda: \*16 kg\*/);
+    assert.match(text, /Massa livre de gordura: \*64 kg\*/);
   });
 });

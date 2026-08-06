@@ -43,6 +43,58 @@ services:
     depends_on:
       - server
 
+  # Fallback opcional para WhatsApp. A Cloud API oficial continua sendo a
+  # primeira opção do servidor; ative com --profile evolution após preencher
+  # EVOLUTION_API_KEY, EVOLUTION_INSTANCE e EVOLUTION_DATABASE_URL.
+  evolution:
+    image: evoapicloud/evolution-api:v2.3.7
+    profiles: ['evolution']
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 8080
+      SERVER_URL: ${EVOLUTION_SERVER_URL:-http://evolution:8080}
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-}
+      DATABASE_ENABLED: 'true'
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: ${EVOLUTION_DATABASE_URL:-}
+      # Prisma da Evolution lê DATABASE_URL; aponta para o Postgres dedicado
+      # (sem env_file: .env para não vazar as variáveis do produto).
+      DATABASE_URL: ${EVOLUTION_DATABASE_URL:-}
+      CACHE_REDIS_ENABLED: 'false'
+    depends_on:
+      - postgres-evolution
+    expose:
+      - '8080'
+
+  # Banco PostgreSQL dedicado à Evolution API, para isolar as ~20 tabelas
+  # internas dela do banco de dados de produto (Supabase).
+  postgres-evolution:
+    image: postgres:16-alpine
+    profiles: ['evolution']
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${EVOLUTION_DB_USER:-evolution}
+      POSTGRES_PASSWORD: ${EVOLUTION_DB_PASSWORD:-evolution}
+      POSTGRES_DB: evolution
+    volumes:
+      - evolution_data:/var/lib/postgresql/data
+    expose:
+      - '5432'
+
+
+  # Optional BullMQ transport. The server intentionally does not depend_on this
+  # service; without the `queue` profile it is not created and the application
+  # keeps its PostgreSQL-backed scheduler.
+  redis:
+    image: redis:7-alpine
+    profiles: ['queue']
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redis_data:/data
+    expose:
+      - '6379'
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
@@ -63,3 +115,5 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  redis_data:
+  evolution_data:
