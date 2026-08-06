@@ -8,8 +8,10 @@ import {
 // aqui para que quem já consome o repositório não precise conhecer os dois
 // caminhos de import.
 export {
+  computeHabitStreaks,
   computeProgress,
   todayInTimezone,
+  type HabitStreaks,
   type ProgressStats,
 } from '../domain/progress.js';
 

@@ -14,11 +14,23 @@ export interface CheckinLike {
   diet_adherence_pct: number | null;
   workout_completed: boolean | null;
   weight_kg: number | null;
+  water_liters?: number | null;
 }
 
 export interface MeasurementLike {
   measured_at: string;
   weight_kg: number | null;
+}
+
+export interface HabitStreaks {
+  checkinStreakDays: number;
+  workoutStreakDays: number;
+  /** Dias seguidos com pelo menos 2 L de água. */
+  waterStreakDays: number;
+  /** Dias com treino concluído no período. */
+  workoutsInPeriod: number;
+  /** Dias com pelo menos 2 L de água no período. */
+  waterDaysInPeriod: number;
 }
 
 export interface ProgressStats {
@@ -109,4 +121,40 @@ function computeStreak(dates: string[], today: Date): number {
     cursor.setUTCDate(cursor.getUTCDate() - 1);
   }
   return streak;
+}
+
+/**
+ * Streaks de hábitos para a gamificação: check-in, treino concluído e água.
+ *
+ * Usa a mesma convenção do `computeStreak`: o dia de hoje conta se já houve
+ * registro, e uma falha hoje não zera o dia de ontem.
+ */
+export function computeHabitStreaks(checkins: CheckinLike[], today = new Date()): HabitStreaks {
+  const meets = (predicate: (c: CheckinLike) => boolean): number => {
+    const set = new Set(checkins.filter(predicate).map((c) => c.reference_date));
+    const cursor = new Date(today);
+    cursor.setUTCHours(0, 0, 0, 0);
+    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    if (!set.has(iso(cursor))) cursor.setUTCDate(cursor.getUTCDate() - 1);
+    let streak = 0;
+    while (set.has(iso(cursor))) {
+      streak++;
+      cursor.setUTCDate(cursor.getUTCDate() - 1);
+    }
+    return streak;
+  };
+
+  const workoutsInPeriod = checkins.filter((c) => c.workout_completed === true).length;
+  const waterDaysInPeriod = checkins.filter((c) => (c.water_liters ?? 0) >= 2).length;
+
+  return {
+    checkinStreakDays: computeStreak(
+      checkins.map((c) => c.reference_date),
+      today,
+    ),
+    workoutStreakDays: meets((c) => c.workout_completed === true),
+    waterStreakDays: meets((c) => (c.water_liters ?? 0) >= 2),
+    workoutsInPeriod,
+    waterDaysInPeriod,
+  };
 }

@@ -14,9 +14,9 @@
 | 2. Cotas/financeiro | ✔ **Em andamento — núcleo entregue** | 3 cotas novas (`photo_assessments`, `meal_photos`, `second_opinions`) no catálogo/entitlements/gate, migração `0022` (definitions + plan quotas mensais/trial + copy do Full), teto por aluno `AI_STUDENT_MONTHLY_BUDGET_CENTS` (default US$0,36 ≈ R$2), check no preflight de dieta/treino/resumo |
 | 3. Avaliação corporal por foto | ✔ **Núcleo entregue** | Wizard `/avaliacao` (3–4 fotos com estado no router), `aiBodyAssessmentSchema` + sanitize/validate em `ai/schemas.ts`, módulo `ai/assessment.ts` (prompt, reserva `photo_assessments`, teto mensal, log + tabela `body_assessments`), `AI_PHOTO_MODEL` (gpt-4o-mini, visão) e `chatCompletion` honrando modelo explícito |
 | 4. Refeição por foto + Coach IA | ✔ **Entregue (núcleo)** | `/refeicao` (faixas de kcal/macros, cota `meal_photos` 3/dia), `/segundaopiniao` (veredito "concerning" vai para revisão humana), `/ajustar` (Coach IA: proposta adaptada a check-ins/peso, aceite manual) — migrações `0024` e `0025` |
-| 5. PDF + gamificação/hábitos | ⏳ pendente | PDF já tem canal (document nos adapters) |
-| 6. Voz + WhatsApp ativo | ⏳ pendente | |
-| 7. Filas, observabilidade e beta | ⏳ pendente | |
+| 5. PDF + gamificação/hábitos | ⏳ **Em andamento — núcleo entregue** | `/relatorio` (PDF zero-dependência em `domain/pdf-report.ts`, via `document` nos dois canais; dados: peso, medidas, % gordura, streaks), `/habitos` com streaks de check-in/treino/água (`computeHabitStreaks`), lembretes de check-in já existentes (job agendado) |
+| 6. Voz + WhatsApp ativo | ✔ **Em andamento — núcleo entregue** | Áudio no router: `downloadMedia` → `withWhisperReservation` → transcrição e roteio como texto; `durationSeconds` no tipo InboundMessage e no adapter do Telegram; WhatsApp por Evolution/Cloud API com envio de documento já implementado |
+| 7. Filas, observabilidade e beta | ⏳ pendente | BullMQ opt-in (`jobs/queue.ts`), adapter operacional e de snapshot já existem; falta medir custo real de IA e dashboard |
 
 ## Estruturação financeira (o que sustenta cada recurso)
 

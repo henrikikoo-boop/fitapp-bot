@@ -13,7 +13,7 @@ export interface InboundMessage {
   text: string;
   /** Preenchido quando o usuário toca num botão, não quando digita. */
   callbackData?: string;
-  media?: { kind: 'image' | 'audio' | 'document'; providerId: string; mimeType?: string };
+  media?: { kind: 'image' | 'audio' | 'document'; providerId: string; mimeType?: string; durationSeconds?: number };
   providerMessageId?: string;
   receivedAt: Date;
   raw: unknown;

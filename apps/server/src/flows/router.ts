@@ -1,6 +1,7 @@
 import { features } from '../config.js';
 import { AI_DISCLAIMER, AI_DISCLAIMER_SHORT, evaluateAiEligibility } from '../domain/guardrails.js';
 import { formatDietPlan, formatProgress, formatWorkoutPlan } from '../domain/format.js';
+import { buildProgressReportPdf, type PdfReportData } from '../domain/pdf-report.js';
 import { ageAtDate } from '../domain/skinfolds.js';
 import { DomainError, ForbiddenError, toUserMessage } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
@@ -13,7 +14,7 @@ import {
   touchStudentSeen, updateStudent, type StudentContext,
 } from '../repos/students.js';
 import {
-  computeProgress, listCheckins, listMeasurements,
+  computeHabitStreaks, computeProgress, listCheckins, listMeasurements,
   listSkinfoldAssessments,
   recordMeasurement, recordSkinfoldAssessment,
   todayInTimezone, upsertCheckin,
@@ -24,9 +25,10 @@ import { analyzeMealPhoto } from '../ai/meal.js';
 import { generateSecondOpinion } from '../ai/opinion.js';
 import { buildAdaptationContext } from '../ai/adaptation.js';
 import { AiUnavailableError } from '../ai/client.js';
-import { BillingProviderDeniedError } from '../billing/ai-gate.js';
+import { BillingProviderDeniedError, withWhisperReservation } from '../billing/ai-gate.js';
+import { WhisperNotConfiguredError } from '../whisper/adapter.js';
 import { nextStep, splitAnswers, stepById, progressLabel, type AnswerValue } from './anamnesis.js';
-import { db, unwrap, type Coach } from '../lib/db.js';
+import { db, unwrap, unwrapMaybe, type Coach, type Measurement } from '../lib/db.js';
 import {
   findOpenInvite, getCoach, linkCoachChannel, redeemInvite,
 } from '../repos/invites.js';
@@ -34,7 +36,7 @@ import {
   buildCheckoutLink, buildPortalLink, canUseAi, formatPrice, listStudentProducts,
 } from '../billing/plans.js';
 import { scheduleNextCheckinReminder } from '../jobs/scheduler.js';
-import { attachPhotoToToday, deleteAllPhotos, storeProgressPhoto } from '../repos/media.js';
+import { attachPhotoToToday, deleteAllPhotos, downloadMedia, storeProgressPhoto } from '../repos/media.js';
 
 const PRODUCT_DISPLAY_NAME = 'Cadia';
 /**
@@ -120,6 +122,12 @@ async function route(
     if (!input) return handleProgressPhoto(ctx, msg);
   }
 
+  // Áudio: transcreve e roteia o texto transcrito como se fosse digitado.
+  // Em geral a mensagem chega sem texto; mas se veio com legenda, usa a fala.
+  if (msg.media?.kind === 'audio') {
+    return handleAudioCommand(ctx, msg, operationId);
+  }
+
   const state = await getState(msg.channel, msg.externalId);
   if (state && state.step !== 'idle' && !lower.startsWith('/')) {
     return continueFlow(ctx, msg, input, state.step, state.draft);
@@ -182,6 +190,12 @@ async function route(
     case lower === '/progresso' || input === 'menu:progress':
       return showProgress(ctx);
 
+    case lower === '/habitos' || input === 'menu:habits':
+      return showHabits(ctx);
+
+    case lower === '/relatorio' || input === 'menu:report':
+      return showReport(ctx);
+
     case lower === '/resumo' || input === 'menu:summary':
       return aiSummary(ctx, operationId);
 
@@ -233,6 +247,47 @@ async function route(
 // -----------------------------------------------------------------------------
 // Fotos de progresso
 // -----------------------------------------------------------------------------
+
+/**
+ * Áudio do aluno: baixa, transcreve com Whisper e roteia o texto como se
+ * tivesse sido digitado. Se a transcrição for vazia ou o provedor estiver
+ * fora, responde com instruções em vez de "não entendi".
+ */
+async function handleAudioCommand(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  operationId?: string,
+): Promise<OutboundMessage[]> {
+  const media = msg.media!;
+  const { buffer, mime } = await downloadMedia(msg.channel, media.providerId);
+
+  const durationSeconds = media.durationSeconds ?? 60;
+  const minutes = Math.max(1, Math.ceil(durationSeconds / 60));
+
+  let text: string;
+  try {
+    const result = await withWhisperReservation({
+      studentId: ctx.student.id,
+      minutes,
+operationId: operationId ?? `voice:${msg.channel}:${msg.externalId}:${Date.now()}`,
+      audio: { audio: buffer, mimeType: mime ?? 'audio/ogg', durationSeconds },
+    });
+    text = result.text;
+  } catch (err) {
+    if (err instanceof WhisperNotConfiguredError) {
+      return [{ text: 'Ainda não aceito mensagens de voz por aqui. Manda um texto.', parseMode: 'plain' }];
+    }
+    logger.error({ err, studentId: ctx.student.id }, 'falha ao transcrever áudio');
+    return [{ text: 'Não consegui entender o áudio agora. Tenta de novo ou manda um texto.', parseMode: 'plain' }];
+  }
+
+  if (!text.trim()) {
+    return [{ text: 'Não entendi o que você falou. Tenta de novo ou manda um texto.', parseMode: 'plain' }];
+  }
+
+  logger.info({ studentId: ctx.student.id }, 'áudio transcrito e roteado');
+  return route(ctx, { ...msg, text, media: undefined }, text, operationId);
+}
 
 async function handleProgressPhoto(
   ctx: StudentContext,
@@ -765,6 +820,8 @@ function mainMenu(ctx: StudentContext): OutboundMessage {
     { label: '🥗 Minha dieta', data: 'menu:diet' },
     { label: '🏋️ Meu treino', data: 'menu:workout' },
     { label: '📊 Progresso', data: 'menu:progress' },
+    { label: '📄 Relatório PDF', data: 'menu:report' },
+    { label: '💪 Hábitos', data: 'menu:habits' },
   ];
 
   const header = isCoached
@@ -788,6 +845,8 @@ function helpText(ctx: StudentContext): OutboundMessage {
     '/dieta — ver sua dieta',
     '/treino — ver seu treino',
     '/progresso — seu resumo de progresso',
+    '/relatorio — gerar relatório em PDF do seu progresso',
+    '/habitos — sua sequência de check-in, treino e água',
     '/anamnese — refazer a anamnese',
     '/perfil — ver seus dados cadastrais',
     '/cancelar — sair de um fluxo',
@@ -2123,6 +2182,149 @@ async function showProgress(ctx: StudentContext): Promise<OutboundMessage[]> {
 
   return messages;
 }
+async function showReport(ctx: StudentContext): Promise<OutboundMessage[]> {
+  const periodDays = 30;
+
+  const [checkins, measurements, skinfolds] = await Promise.all([
+    listCheckins(ctx.student.id, periodDays),
+    listMeasurements(ctx.student.id, 30),
+    listSkinfoldAssessments(ctx.student.id, 3),
+  ]);
+
+  const stats = computeProgress(checkins, measurements, periodDays);
+  if (stats.checkinCount === 0 && measurements.length === 0 && skinfolds.length === 0) {
+    return [{ text: 'Ainda não tenho dados seus para gerar um relatório. Manda /checkin ou /peso.', parseMode: 'plain' }];
+  }
+
+  const weightSeries = buildWeightSeries(checkins, measurements);
+  const bodyFat = await latestBodyFat(ctx.student.id, skinfolds);
+  const measurementsPaired = measurementPairs(measurements[0] ?? null);
+  const notes = checkins.map((c) => c.notes).filter((n): n is string => Boolean(n));
+
+  const data: PdfReportData = {
+    studentName: ctx.student.full_name,
+    generatedAt: new Date(),
+    rangeLabel: `últimos ${periodDays} dias`,
+    weightSeries,
+    bodyFatPct: bodyFat.pct,
+    bodyFatSource: bodyFat.source,
+    checkinStreak: stats.currentStreakDays,
+    checkinCount: stats.checkinCount,
+    adherenceRate: stats.avgDietAdherencePct,
+    measurements: measurementsPaired,
+    notes,
+  };
+
+  try {
+    const content = buildProgressReportPdf(data);
+    return [
+      {
+        text: '📄 Relatório de progresso gerado.',
+        parseMode: 'plain',
+        document: {
+          filename: `progresso-${ctx.student.id.slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.pdf`,
+          content,
+          mimeType: 'application/pdf',
+        },
+      },
+    ];
+  } catch (err) {
+    logger.error({ studentId: ctx.student.id, err }, 'falha ao gerar PDF do relatório');
+    return [{ text: 'Não consegui montar o PDF agora. Tenta de novo mais tarde.', parseMode: 'plain' }];
+  }
+}
+
+async function showHabits(ctx: StudentContext): Promise<OutboundMessage[]> {
+  const checkins = await listCheckins(ctx.student.id, 30);
+  if (checkins.length === 0) {
+    return [{ text: 'Ainda não registrei hábitos seus. Manda /checkin para começarmos.', parseMode: 'plain' }];
+  }
+
+  const streaks = computeHabitStreaks(checkins, new Date());
+  const waterIcon = streaks.waterStreakDays > 0 ? '💧' : '🫙';
+  const workoutIcon = streaks.workoutStreakDays > 0 ? '🏋️' : '💤';
+  const checkinIcon = streaks.checkinStreakDays > 0 ? '📅' : '📭';
+
+  const lines = [
+    '*Seus hábitos (30 dias)*',
+    `${checkinIcon} Check-ins seguidos: *${streaks.checkinStreakDays}* dia(s)`,
+    `${workoutIcon} Treinos seguidos: *${streaks.workoutStreakDays}* dia(s)`,
+    `${waterIcon} Água (≥2 L) seguidos: *${streaks.waterStreakDays}* dia(s)`,
+    '',
+    `Nos últimos 30 dias: ${streaks.workoutsInPeriod} treinos e ${streaks.waterDaysInPeriod} dias com água em dia.`,
+    '',
+    'Marque sua água e seu treino no /checkin para não quebrar a sequência.',
+  ];
+
+  return [{ text: lines.join('\n'), parseMode: 'markdown' }];
+}
+
+function buildWeightSeries(
+  checkins: { reference_date: string; weight_kg: number | null }[],
+  measurements: { measured_at: string; weight_kg: number | null }[],
+): { label: string; weightKg: number }[] {
+  const merged: Record<string, number> = {};
+  for (const c of checkins) {
+    if (c.weight_kg !== null) merged[c.reference_date] = Number(c.weight_kg);
+  }
+  for (const m of measurements) {
+    if (m.weight_kg !== null) merged[m.measured_at.slice(0, 10)] = Number(m.weight_kg);
+  }
+  return Object.entries(merged)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, weightKg]) => ({ label: formatShortDate(date), weightKg }));
+}
+
+async function latestBodyFat(
+  studentId: string,
+  skinfolds: { estimated_body_fat_pct: number | null; measured_at: string }[],
+): Promise<{ pct: number | null; source: string | null }> {
+  const photo = unwrapMaybe<{ estimated_body_fat_pct: number | null; created_at: string }>(
+    await db
+      .from('body_assessments')
+      .select('estimated_body_fat_pct, created_at')
+      .eq('student_id', studentId)
+      .not('estimated_body_fat_pct', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  );
+  const skinfold = skinfolds.find((s) => s.estimated_body_fat_pct !== null);
+
+  const candidates: { at: string; pct: number; source: string }[] = [];
+  if (photo?.estimated_body_fat_pct !== null && photo?.estimated_body_fat_pct !== undefined) {
+    candidates.push({ at: photo.created_at, pct: Number(photo.estimated_body_fat_pct), source: 'avaliação por foto' });
+  }
+  if (skinfold?.estimated_body_fat_pct !== null && skinfold?.estimated_body_fat_pct !== undefined) {
+    candidates.push({ at: skinfold.measured_at, pct: Number(skinfold.estimated_body_fat_pct), source: 'avaliação de dobras' });
+  }
+  if (candidates.length === 0) return { pct: null, source: null };
+  candidates.sort((a, b) => (a.at > b.at ? -1 : 1));
+  return { pct: candidates[0]!.pct, source: candidates[0]!.source };
+}
+
+function measurementPairs(row: Measurement | null): { label: string; value: string }[] {
+  if (!row) return [];
+  const labelFor: Record<string, string> = {
+    weight_kg: 'Peso',
+    waist_cm: 'Cintura',
+    hip_cm: 'Quadril',
+    chest_cm: 'Tórax',
+    arm_left_relaxed_cm: 'Braço E. relaxado',
+    arm_right_relaxed_cm: 'Braço D. relaxado',
+    thigh_left_cm: 'Coxa E.',
+    thigh_right_cm: 'Coxa D.',
+    calf_left_cm: 'Panturrilha E.',
+    calf_right_cm: 'Panturrilha D.',
+    neck_cm: 'Pescoço',
+  };
+  const out: { label: string; value: string }[] = [];
+  for (const [col, label] of Object.entries(labelFor)) {
+    const raw = (row as unknown as Record<string, unknown>)[col];
+    if (typeof raw === 'number' && raw !== null) out.push({ label, value: `${raw} cm` });
+  }
+  return out;
+}
 
 async function aiSummary(ctx: StudentContext, operationId?: string): Promise<OutboundMessage[]> {
   if (!features.ai) throw new DomainError('O resumo por IA está indisponível no momento.');
@@ -2145,4 +2347,9 @@ async function aiSummary(ctx: StudentContext, operationId?: string): Promise<Out
   );
 
   return [{ text: `${summary}\n\n${AI_DISCLAIMER_SHORT}`, parseMode: 'plain' }];
+}
+
+function formatShortDate(isoDate: string): string {
+  const [, month, day] = isoDate.split('-');
+  return `${day}/${month}`;
 }

@@ -108,6 +108,30 @@ export async function storeProgressPhoto(
 }
 
 /**
+ * Baixa áudio/arquivo do canal de origem (reuso dos passos de getFile/getMedia
+ * usados em fotos). O WhatsApp do adapter Cloud API às vezes entrega já a URL
+ * assinada em vez do id — os dois casos caem aqui.
+ */
+export async function downloadMedia(
+  channel: ChannelKind,
+  providerId: string,
+): Promise<{ buffer: Buffer; mime: string }> {
+  if (channel === 'telegram') return downloadFromTelegram(providerId);
+
+  if (/^https?:\/\//.test(providerId)) {
+    const fileRes = await fetch(providerId, {
+      headers: { Authorization: `Bearer ${config.WHATSAPP_ACCESS_TOKEN}` },
+    });
+    if (!fileRes.ok) throw new DomainError('Não consegui baixar a mídia.');
+    return {
+      buffer: Buffer.from(await fileRes.arrayBuffer()),
+      mime: fileRes.headers.get('content-type') ?? 'application/octet-stream',
+    };
+  }
+  return downloadFromWhatsApp(providerId);
+}
+
+/**
  * Anexa a foto à medição de hoje, ou cria uma medição só para ela.
  *
  * Agrupar por dia evita uma linha de medição por foto — quem manda três

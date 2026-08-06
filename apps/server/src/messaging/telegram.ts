@@ -21,7 +21,7 @@ interface TelegramUpdate {
     chat: { id: number };
     text?: string;
     photo?: { file_id: string }[];
-    voice?: { file_id: string; mime_type?: string };
+    voice?: { file_id: string; mime_type?: string; duration?: number };
     document?: { file_id: string; mime_type?: string; file_name?: string };
   };
   callback_query?: {
@@ -181,7 +181,12 @@ export function parseTelegramUpdate(update: TelegramUpdate): InboundMessage | nu
   const media = message.photo?.length
     ? { kind: 'image' as const, providerId: message.photo[message.photo.length - 1]!.file_id }
     : message.voice
-      ? { kind: 'audio' as const, providerId: message.voice.file_id, mimeType: message.voice.mime_type }
+      ? {
+          kind: 'audio' as const,
+          providerId: message.voice.file_id,
+          mimeType: message.voice.mime_type,
+          durationSeconds: message.voice.duration,
+        }
       : message.document
         ? {
             kind: 'document' as const,

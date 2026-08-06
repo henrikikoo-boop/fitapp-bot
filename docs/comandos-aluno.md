@@ -9,6 +9,7 @@ número correspondente (ex.: `1`).
 | `/start` (ou `/comecar` / `/começar`) | Boas-vindas, aviso de saúde e aceite dos termos para começar. |
 | `/menu` | Abre o menu principal: check-in, peso, medidas, avaliação por foto, dieta, treino e progresso. |
 | `/checkin` | Check-in diário: dieta, treino, energia e observações. |
+| **Voz** | Mande um áudio com qualquer comando (ex.: "checkin") — o bot transcreve e executa. |
 | `/avaliacao` | Avaliação corporal por foto (3 fotos: frente, lado e costas). 1 rodada por semana no plano Full. |
 | `/refeicao` | Análise de refeição por foto: estima kcal e macros em faixas. Até 3 fotos por dia no plano Full. |
 | `/segundaopiniao` | Segunda opinião de IA sobre sua dieta ou treino ativo. Até 2 por mês no plano Full. |
@@ -18,6 +19,8 @@ número correspondente (ex.: `1`).
 | `/dieta` | Mostra a dieta ativa (prescrita pelo seu professor). |
 | `/treino` | Mostra o treino ativo (prescrito pelo seu professor). |
 | `/progresso` | Resumo dos últimos 30 dias (peso, check-ins e fotos). |
+| `/relatorio` | Gera um relatório em PDF com seu progresso (peso, medidas, % gordura e streaks). |
+| `/habitos` | Suas sequências de check-in, treino e água (gamificação). |
 | `/resumo` | Gera a leitura do progresso por IA em linguagem natural. |
 | `/anamnese` | Inicia ou refaz o questionário de anamnese. |
 | `/perfil` | Mostra seus dados cadastrais e o que falta preencher. |
