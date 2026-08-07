@@ -47,7 +47,7 @@ velocidade do bot, e a maioria dos itens baratos ataca exatamente latência perc
 | # | Etapa | Esforço | Depende de | Situação |
 |---|---|---|---|---|
 | 1 | Quick wins de velocidade percebida (loading states, menu some após clique, fix `AiUnavailableError`) | 0,5 dia | — | ✅ implementada |
-| 2 | Check-in: 1x/dia, retomar incompleto, água multi-registro, sono/humor | 1-1,5 dia | — | ⏳ aguardando |
+| 2 | Check-in: 1x/dia, retomar incompleto, água multi-registro, sono/humor | 1-1,5 dia | — | ✅ implementada |
 | 3 | Relatório: investigar gráfico de peso, unificar em composição corporal, "massa livre de gordura" | 1 dia | — | ⏳ aguardando |
 | 4 | Sugestão cruzada entre avaliações (fotos ↔ medidas ↔ dobras) | 0,5 dia | — | ✅ implementada |
 | 5 | Catálogo de exercícios | 11-14 dias | — (já é o `PLANO_CATALOGO_EXERCICIOS.md`, aprovado) | ⏳ aguardando |
@@ -122,7 +122,24 @@ já "usada") não faz mais nada — os botões já não estão lá.
 
 ## Etapa 2 — Check-in: 1x/dia, retomar incompleto, água/sono/humor
 
-**Estado atual:** `upsertCheckin` já faz upsert por `(student_id, kind, reference_date)`
+**Status: ✅ implementada e verificada via webhook real em 2026-08-07.**
+`/checkin` repetido no mesmo dia mostra o resumo + "Refazer tudo" em vez de
+reabrir as 6 perguntas; um wizard abandonado no meio (inclusive um "Refazer
+tudo" interrompido) é retomado exatamente no passo onde parou — a checagem de
+estado em andamento tem prioridade sobre o resumo de "já completo", senão um
+redo interrompido nunca conseguiria retomar (bug pego e corrigido durante o
+teste real, não só no código). Água ganhou registro incremental de verdade:
+nova tabela `daily_metric_logs` (migration `0044`), `/agua` com botões de
+atalho (+250 ml / +500 ml / +1 L / outro valor), e o passo de água do
+check-in agora mostra o total já registrado no dia (via `/agua`) para só
+confirmar, em vez de perguntar do zero. Verificado ponta a ponta: onboarding
+→ `/agua` acumulando 0→500→750 ml → `/checkin` usando esse total → check-in
+completo → `/checkin` de novo mostrando o resumo → "Refazer tudo" → abandono
+no meio → `/checkin` retomando na pergunta certa, tudo conferido direto no
+banco a cada passo. Sono e humor (pergunta única por dia) já tinham sido
+implementados numa rodada anterior desta sessão.
+
+**Estado atual (antes desta implementação):** `upsertCheckin` já faz upsert por `(student_id, kind, reference_date)`
 — sobrescrever no mesmo dia é seguro no banco. O problema é o *fluxo*:
 `/checkin`/`menu:checkin` sempre chama `startCheckin()`, que zera o estado e começa do
 zero em `checkin.diet`, mesmo se já existe um check-in completo ou parcial hoje. Água

@@ -2,13 +2,14 @@ import { db } from '../lib/db.js';
 import { logger } from '../lib/logger.js';
 import { ageAtDate } from '../domain/skinfolds.js';
 import type { InboundMessage, OutboundMessage } from '../messaging/types.js';
-import { clearState, setState } from '../repos/conversation.js';
+import { clearState, getState, setState } from '../repos/conversation.js';
 import { updateStudent, type StudentContext } from '../repos/students.js';
 import {
-  computeProgress, listCheckins, listMeasurements,
+  computeProgress, getCheckinOnDate, listCheckins, listMeasurements,
   recordMeasurement, recordSkinfoldAssessment,
   todayInTimezone, touchDailyMetricWeight, upsertCheckin,
 } from '../repos/tracking.js';
+import { logMetric, sumMetricToday } from '../repos/daily-metrics.js';
 import { attachPhotoToToday, storeProgressPhoto } from '../repos/media.js';
 import { scheduleNextCheckinReminder } from '../jobs/scheduler.js';
 import { recordDomainEvent } from '../repos/domain-events.js';
@@ -447,23 +448,199 @@ async function hasRecentSkinfold(studentId: string, days = 7): Promise<boolean> 
   }
 }
 
+// -----------------------------------------------------------------------------
+// Água (Etapa 2, PLANO_MELHORIAS_UX_TRACKING.md): apontamentos ao longo do
+// dia, não uma pergunta única no check-in — o interessante de água é poder
+// somar vários copos/garrafas conforme bebe, com um toque cada.
+// -----------------------------------------------------------------------------
+
+function formatMl(ml: number): string {
+  return ml >= 1000 ? `${(ml / 1000).toFixed(ml % 1000 === 0 ? 0 : 1)} L` : `${ml} ml`;
+}
+
+const WATER_QUICK_ADD_BUTTONS = [
+  { label: '+250 ml', data: 'water:add:250' },
+  { label: '+500 ml', data: 'water:add:500' },
+  { label: '+1 L', data: 'water:add:1000' },
+  { label: 'Outro valor', data: 'water:add:custom' },
+];
+
+export async function showWater(ctx: StudentContext): Promise<OutboundMessage[]> {
+  const totalMl = await sumMetricToday(ctx.student.id, 'water_ml', ctx.student.timezone);
+  const goalNote = totalMl >= 2000 ? ' — meta de 2 L batida hoje! 💧' : '';
+  return [
+    {
+      text: `💧 *Água de hoje*\n\nTotal registrado: *${formatMl(totalMl)}*${goalNote}\n\nQuanto você quer adicionar?`,
+      parseMode: 'markdown',
+      buttons: WATER_QUICK_ADD_BUTTONS,
+    },
+  ];
+}
+
+export async function addWater(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  ml: number,
+): Promise<OutboundMessage[]> {
+  await logMetric(ctx.student.id, 'water_ml', ml, 'quick_add');
+  return showWater(ctx);
+}
+
+export async function startWaterCustom(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  await setState(msg.channel, msg.externalId, 'water.custom', {});
+  return [{ text: 'Quantos ml você quer adicionar? (ex: 300)', parseMode: 'plain' }];
+}
+
+export async function continueWaterCustom(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+): Promise<OutboundMessage[]> {
+  const ml = parseStrictMeasurementNumber(input);
+  if (ml === null || ml <= 0 || ml > 5000) {
+    return [{ text: 'Preciso de um número de 1 a 5000 (em ml).', parseMode: 'plain' }];
+  }
+  await clearState(msg.channel, msg.externalId);
+  return addWater(ctx, msg, ml);
+}
+
+/** Prompt de cada passo do check-in — usado tanto para começar um passo quanto
+ * para retomar um wizard abandonado no meio (Etapa 2), sem repetir os passos
+ * já respondidos nesta rodada. */
+function checkinStepPrompt(stepKey: string): OutboundMessage | null {
+  switch (stepKey) {
+    case 'diet':
+      return {
+        text: 'Como foi sua aderência à dieta hoje?',
+        parseMode: 'plain',
+        buttons: [
+          { label: '💯 100%', data: '100' },
+          { label: '👍 ~75%', data: '75' },
+          { label: '😐 ~50%', data: '50' },
+          { label: '👎 ~25%', data: '25' },
+        ],
+      };
+    case 'barrier':
+      return {
+        text: 'Tudo bem, dias assim acontecem. O que mais atrapalhou hoje?',
+        parseMode: 'plain',
+        buttons: BARRIER_BUTTONS,
+      };
+    case 'workout':
+      return {
+        text: 'Treinou hoje?',
+        parseMode: 'plain',
+        buttons: [
+          { label: '✅ Treinei', data: 'sim' },
+          { label: '❌ Não treinei', data: 'nao' },
+          { label: '😴 Dia de descanso', data: 'descanso' },
+        ],
+      };
+    case 'energy':
+      return {
+        text: 'Como está sua energia hoje, de 1 a 5?',
+        parseMode: 'plain',
+        buttons: [
+          { label: '1 😴', data: '1' },
+          { label: '2', data: '2' },
+          { label: '3 🙂', data: '3' },
+          { label: '4', data: '4' },
+          { label: '5 🔥', data: '5' },
+        ],
+      };
+    case 'water':
+      return {
+        text: 'Quantos litros de água você bebeu hoje? (ou manda *pular*, ou usa /agua pra ir somando aos poucos)',
+        parseMode: 'markdown',
+        buttons: [{ label: 'Pular', data: 'pular' }],
+      };
+    case 'sleep':
+      return {
+        text: 'Quantas horas você dormiu essa noite? (ou manda *pular*)',
+        parseMode: 'markdown',
+        buttons: [{ label: 'Pular', data: 'pular' }],
+      };
+    case 'notes':
+      return {
+        text: 'Quer deixar alguma observação? (ou manda *pular*)',
+        parseMode: 'markdown',
+        buttons: [{ label: 'Pular', data: 'pular' }],
+      };
+    default:
+      return null;
+  }
+}
+
+/** Resumo curto do check-in já feito hoje, pra quando o aluno manda /checkin de novo. */
+function checkinSummaryLine(existing: {
+  diet_adherence_pct: number | null; workout_completed: boolean | null;
+  energy_level: number | null; water_liters: number | null; sleep_hours: number | null;
+}): string {
+  const parts = [
+    existing.diet_adherence_pct !== null ? `Aderência: ${existing.diet_adherence_pct}%` : null,
+    existing.workout_completed === true ? 'Treino: concluído'
+      : existing.workout_completed === false ? 'Treino: não treinou'
+        : existing.workout_completed === null ? null : null,
+    existing.energy_level !== null ? `Energia: ${existing.energy_level}/5` : null,
+    existing.water_liters !== null ? `Água: ${existing.water_liters} L` : null,
+    existing.sleep_hours !== null ? `Sono: ${existing.sleep_hours} h` : null,
+  ].filter((p): p is string => p !== null);
+  return parts.join(' · ');
+}
+
+async function startCheckinFresh(
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  await setState(msg.channel, msg.externalId, 'checkin.diet', {});
+  return [checkinStepPrompt('diet')!];
+}
+
+/** Força reinício do check-in de hoje mesmo já completo (botão "Refazer tudo"). */
+export async function restartCheckin(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  return startCheckinFresh(msg);
+}
+
 export async function startCheckin(
   ctx: StudentContext,
   msg: InboundMessage,
 ): Promise<OutboundMessage[]> {
-  await setState(msg.channel, msg.externalId, 'checkin.diet', {});
-  return [
-    {
-      text: 'Como foi sua aderência à dieta hoje?',
-      parseMode: 'plain',
-      buttons: [
-        { label: '💯 100%', data: '100' },
-        { label: '👍 ~75%', data: '75' },
-        { label: '😐 ~50%', data: '50' },
-        { label: '👎 ~25%', data: '25' },
-      ],
-    },
-  ];
+  // Wizard em andamento (inclusive um "Refazer tudo" abandonado no meio) tem
+  // prioridade sobre o resumo de "já completo hoje" — senão um redo
+  // interrompido fica pra sempre mostrando o resumo antigo e nunca retoma.
+  const state = await getState(msg.channel, msg.externalId);
+  if (state?.step.startsWith('checkin.')) {
+    const prompt = checkinStepPrompt(state.step.slice('checkin.'.length));
+    if (prompt) {
+      return [{ text: 'Retomando seu check-in de onde você parou:', parseMode: 'plain' }, prompt];
+    }
+  }
+
+  const today = todayInTimezone(ctx.student.timezone);
+  const existing = await getCheckinOnDate(ctx.student.id, today);
+
+  // Já tem check-in completo hoje (e nenhum wizard em andamento) — não repete
+  // as perguntas, oferece refazer ou só mostra o que já foi registrado.
+  if (existing && existing.diet_adherence_pct !== null && existing.energy_level !== null) {
+    await clearState(msg.channel, msg.externalId);
+    return [
+      {
+        text: `Você já fez o check-in de hoje.\n${checkinSummaryLine(existing)}\n\nQuer refazer tudo?`,
+        parseMode: 'plain',
+        buttons: [
+          { label: '🔁 Refazer tudo', data: 'checkin:redo' },
+          { label: '✅ Pronto', data: 'menu:main' },
+        ],
+      },
+    ];
+  }
+
+  return startCheckinFresh(msg);
 }
 
 export async function continueCheckin(
@@ -549,9 +726,26 @@ export async function continueCheckin(
       }
       data.energyLevel = n;
       await setState(msg.channel, msg.externalId, 'checkin.water', { data });
+
+      // Quem já registrou água pelo /agua ao longo do dia não precisa
+      // digitar tudo de novo aqui — só confirmar ou ajustar.
+      const loggedMl = await sumMetricToday(ctx.student.id, 'water_ml', ctx.student.timezone);
+      if (loggedMl > 0) {
+        return [
+          {
+            text: `Você já registrou ${formatMl(loggedMl)} de água hoje pelo /agua. Confirma esse total?`,
+            parseMode: 'plain',
+            buttons: [
+              { label: `✅ Usar ${formatMl(loggedMl)}`, data: 'checkin:water:use_logged' },
+              { label: 'Pular', data: 'pular' },
+            ],
+          },
+        ];
+      }
+
       return [
         {
-          text: 'Quantos litros de água você bebeu hoje? (ou manda *pular*)',
+          text: 'Quantos litros de água você bebeu hoje? (ou manda *pular*, ou usa /agua pra ir somando aos poucos)',
           parseMode: 'markdown',
           buttons: [{ label: 'Pular', data: 'pular' }],
         },
@@ -563,7 +757,10 @@ export async function continueCheckin(
     // só existe se esses dois litros por dia forem gravados aqui.
     case 'water': {
       const v = input.trim().toLowerCase();
-      if (!['pular', 'skip', '-'].includes(v)) {
+      if (input === 'checkin:water:use_logged') {
+        const loggedMl = await sumMetricToday(ctx.student.id, 'water_ml', ctx.student.timezone);
+        data.waterLiters = Number((loggedMl / 1000).toFixed(2));
+      } else if (!['pular', 'skip', '-'].includes(v)) {
         const liters = parseStrictMeasurementNumber(input);
         if (liters === null || liters < 0 || liters > 15) {
           return [

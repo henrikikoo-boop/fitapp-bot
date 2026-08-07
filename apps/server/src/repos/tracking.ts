@@ -250,6 +250,14 @@ export async function listCheckins(studentId: string, sinceDays = 30): Promise<C
   `)).rows as unknown as Checkin[];
 }
 
+export async function getCheckinOnDate(studentId: string, referenceDate: string): Promise<Checkin | null> {
+  const row = (await getDrizzleConnection().db.execute(sql`
+    select * from checkins where student_id = ${studentId} and kind = 'daily' and reference_date = ${referenceDate}
+    limit 1
+  `)).rows[0] as unknown as Checkin | undefined;
+  return row ?? null;
+}
+
 /**
  * Soma o que já foi registrado por foto de refeição hoje, no fuso do aluno —
  * base determinística do consultor de macros (domain/macro-budget.ts). Usa o

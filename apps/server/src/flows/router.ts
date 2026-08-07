@@ -17,7 +17,8 @@ import {
 } from './account.js';
 import {
   MEASURE_SEQUENCE, measurementChoice, startAnthropometric, measurePrompt, continueMeasure,
-  startSkinfolds, continueSkinfold, startCheckin, continueCheckin, handleProgressPhoto,
+  startSkinfolds, continueSkinfold, startCheckin, continueCheckin, restartCheckin, handleProgressPhoto,
+  showWater, addWater, startWaterCustom, continueWaterCustom,
 } from './tracking.js';
 import {
   startPhotoAssessment, continuePhotoAssessment, startBodyGuideSetup, continueBodyGuideSetup,
@@ -184,6 +185,15 @@ async function route(
       await setState(msg.channel, msg.externalId, 'measure.weight', {});
       return [measurePrompt(MEASURE_SEQUENCE[0]!)];
 
+    case lower === '/agua' || lower === '/água' || input === 'menu:water':
+      return showWater(ctx);
+
+    case input.startsWith('water:add:'): {
+      const amount = input.slice('water:add:'.length);
+      if (amount === 'custom') return startWaterCustom(ctx, msg);
+      return addWater(ctx, msg, Number(amount));
+    }
+
     case lower === '/medidas' || input === 'menu:measures':
       return [measurementChoice()];
 
@@ -204,6 +214,9 @@ async function route(
 
     case lower === '/checkin' || input === 'menu:checkin':
       return startCheckin(ctx, msg);
+
+    case input === 'checkin:redo':
+      return restartCheckin(ctx, msg);
 
     case lower === '/avaliacao' || input === 'menu:assessment':
       return startPhotoAssessment(ctx, msg);
@@ -361,6 +374,9 @@ async function continueFlow(
   }
   if (step.startsWith('measure.')) {
     return continueMeasure(ctx, msg, input, step.slice('measure.'.length), draft);
+  }
+  if (step === 'water.custom') {
+    return continueWaterCustom(ctx, msg, input);
   }
   if (step.startsWith('checkin.')) {
     return continueCheckin(ctx, msg, input, step.slice('checkin.'.length), draft);
