@@ -53,6 +53,8 @@ export interface MealPhotoResult {
   warnings: string[];
   generationId: string;
   photoUrl: string | null;
+  /** Id em `meal_photos` — usado pela Etapa 8 pra ligar ao `meal_log`. */
+  mealPhotoId?: string;
 }
 
 /**
@@ -87,8 +89,8 @@ async function recordMealPhoto(input: {
   analysis: SanitizedMealPhoto;
   warnings: string[];
   foodCompositionMatches: Record<string, { source: string; name: string } | null>;
-}): Promise<void> {
-  unwrap(
+}): Promise<string> {
+  const row = unwrap<{ id: string }>(
     await db.from('meal_photos').insert({
       student_id: input.studentId,
       ai_generation_id: input.generationId,
@@ -114,9 +116,11 @@ async function recordMealPhoto(input: {
       review_status: input.warnings.length ? 'pending' : 'auto_released',
     }).select('id').single(),
   );
+  return row.id;
 }
 
 interface CachedMealPhotoRow {
+  id: string;
   ai_generation_id: string | null;
   detected_items: SanitizedMealPhoto['detectedItems'];
   estimated_calories_lo: number; estimated_calories_hi: number;
@@ -141,7 +145,7 @@ async function findCachedMealPhoto(studentId: string, mediaHash: string): Promis
   const row = unwrapMaybe<CachedMealPhotoRow>(
     await db
       .from('meal_photos')
-      .select('ai_generation_id, detected_items, estimated_calories_lo, estimated_calories_hi, estimated_protein_g_lo, estimated_protein_g_hi, estimated_carbs_g_lo, estimated_carbs_g_hi, estimated_fat_g_lo, estimated_fat_g_hi, estimated_micronutrients, uncertainty_reasons, moderation_flags, summary, guardrail_flags')
+      .select('id, ai_generation_id, detected_items, estimated_calories_lo, estimated_calories_hi, estimated_protein_g_lo, estimated_protein_g_hi, estimated_carbs_g_lo, estimated_carbs_g_hi, estimated_fat_g_lo, estimated_fat_g_hi, estimated_micronutrients, uncertainty_reasons, moderation_flags, summary, guardrail_flags')
       .eq('student_id', studentId)
       .eq('media_hash', mediaHash)
       .order('created_at', { ascending: false })
@@ -166,6 +170,7 @@ async function findCachedMealPhoto(studentId: string, mediaHash: string): Promis
     warnings: row.guardrail_flags,
     generationId: row.ai_generation_id ?? '',
     photoUrl: null,
+    mealPhotoId: row.id,
   };
 }
 
@@ -269,7 +274,7 @@ export async function analyzeMealPhoto(input: {
 
   const foodCompositionMatches = await matchFoodComposition(analysis.detectedItems);
 
-  await recordMealPhoto({
+  const mealPhotoId = await recordMealPhoto({
     studentId: student.id,
     generationId,
     photoPath: input.storagePath,
@@ -283,5 +288,5 @@ export async function analyzeMealPhoto(input: {
     logger.warn({ studentId: student.id, warnings }, 'análise de refeição com ressalvas');
   }
 
-  return { analysis, warnings, generationId, photoUrl };
+  return { analysis, warnings, generationId, photoUrl, mealPhotoId };
 }

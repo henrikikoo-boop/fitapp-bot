@@ -186,9 +186,10 @@ muda.
 | Entregável | Situação |
 |---|---|
 | Avaliação corporal por foto (`/avaliacao`) | ✅ |
-| Análise de refeição por foto (`/refeicao`) | ✅ |
-| Segunda opinião da IA sobre o plano (`/segundaopiniao`) | ✅ |
-| Ajuste de plano por conversa (`/ajustar`) | ✅ |
+| Registro de refeição ligado ao plano (`/refeicao`, toque ou foto) | ✅ |
+| Coach unificado: revisar ou propor ajuste (`/coach`; aliases `/segundaopiniao`, `/ajustar`) | ✅ |
+| Menu do aluno por categorias (`/menu`: Hoje · Plano · Progresso · Conta) | ✅ |
+| Registro de treino por série (`/treinando`) | ✅ |
 | Hábitos e sequências (`/habitos`) | ✅ |
 | Relatório em PDF (`/relatorio`) | ✅ |
 | Mensagens de voz transcritas com Whisper (OpenRouter `openai/whisper-1`) | ✅ |

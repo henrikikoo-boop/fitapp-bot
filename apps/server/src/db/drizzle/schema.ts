@@ -35,6 +35,7 @@ export const students = pgTable('students', {
   communicationTone: text('communication_tone').notNull().default('friendly'),
   wantsWeightReminder: boolean('wants_weight_reminder').notNull().default(true),
   wantsWeeklySummary: boolean('wants_weekly_summary').notNull().default(true),
+  wantsMealReminder: boolean('wants_meal_reminder').notNull().default(false),
   firstCommitment: text('first_commitment'),
   firstWeeklySummaryAt: date('first_weekly_summary_at', { mode: 'string' }),
   consecutiveMissedCheckins: integer('consecutive_missed_checkins').notNull().default(0),

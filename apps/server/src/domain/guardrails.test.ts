@@ -24,6 +24,7 @@ function makeStudent(over: Partial<Student> = {}): Student {
     communication_tone: 'friendly',
     wants_weight_reminder: true,
     wants_weekly_summary: true,
+    wants_meal_reminder: false,
     first_commitment: null,
     first_weekly_summary_at: null,
     consecutive_missed_checkins: 0,

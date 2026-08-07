@@ -1,4 +1,4 @@
-import { db } from '../lib/db.js';
+import { db, type DietMeal } from '../lib/db.js';
 import { logger } from '../lib/logger.js';
 import { ageAtDate } from '../domain/skinfolds.js';
 import type { InboundMessage, OutboundMessage } from '../messaging/types.js';
@@ -14,9 +14,12 @@ import { attachPhotoToToday, storeProgressPhoto } from '../repos/media.js';
 import { scheduleNextCheckinReminder } from '../jobs/scheduler.js';
 import { recordDomainEvent } from '../repos/domain-events.js';
 import { recordAdherenceEvent, type AdherenceBarrier } from '../repos/adherence.js';
+import { adherencePctFromLogs, listMealLogsForDate } from '../repos/meal-logs.js';
+import { getActivePlan } from '../repos/plans.js';
 import { BARRIER_BUTTONS, BARRIER_OPTIONS, parseBarrier } from './anamnesis.js';
 import { mainMenu } from './menu.js';
 import { startPhotoAssessment } from './photo-assessment.js';
+import { ensureMealSlotKeys } from '../domain/meal-slots.js';
 
 /** Abaixo disso, o check-in pergunta o que atrapalhou — acima, seguimos direto. */
 const LOW_ADHERENCE_THRESHOLD = 80;
@@ -463,6 +466,7 @@ const WATER_QUICK_ADD_BUTTONS = [
   { label: '+500 ml', data: 'water:add:500' },
   { label: '+1 L', data: 'water:add:1000' },
   { label: 'Outro valor', data: 'water:add:custom' },
+  { label: '✅ Pronto', data: 'menu:cat:today' },
 ];
 
 export async function showWater(ctx: StudentContext): Promise<OutboundMessage[]> {
@@ -470,7 +474,7 @@ export async function showWater(ctx: StudentContext): Promise<OutboundMessage[]>
   const goalNote = totalMl >= 2000 ? ' — meta de 2 L batida hoje! 💧' : '';
   return [
     {
-      text: `💧 *Água de hoje*\n\nTotal registrado: *${formatMl(totalMl)}*${goalNote}\n\nQuanto você quer adicionar?`,
+      text: `💧 *Água de hoje*\n\nTotal registrado: *${formatMl(totalMl)}*${goalNote}\n\nQuer adicionar mais, ou está pronto?`,
       parseMode: 'markdown',
       buttons: WATER_QUICK_ADD_BUTTONS,
     },
@@ -483,7 +487,18 @@ export async function addWater(
   ml: number,
 ): Promise<OutboundMessage[]> {
   await logMetric(ctx.student.id, 'water_ml', ml, 'quick_add');
-  return showWater(ctx);
+  const totalMl = await sumMetricToday(ctx.student.id, 'water_ml', ctx.student.timezone);
+  const goalNote = totalMl >= 2000 ? ' — meta de 2 L batida hoje! 💧' : '';
+  return [
+    {
+      text:
+        `💧 *+${formatMl(ml)}* registrado.\n\n` +
+        `Total de hoje: *${formatMl(totalMl)}*${goalNote}\n\n` +
+        'Quer adicionar mais, ou está pronto?',
+      parseMode: 'markdown',
+      buttons: WATER_QUICK_ADD_BUTTONS,
+    },
+  ];
 }
 
 export async function startWaterCustom(
@@ -574,6 +589,38 @@ function checkinStepPrompt(stepKey: string): OutboundMessage | null {
   }
 }
 
+/** Etapa 8: se há meal_logs do dia, sugere % calculado no passo de dieta. */
+async function dietCheckinPrompt(ctx: StudentContext): Promise<OutboundMessage> {
+  const base = checkinStepPrompt('diet')!;
+  try {
+    const plan = await getActivePlan(ctx.student.id, 'diet');
+    if (!plan) return base;
+    const content = plan.content as { meals?: DietMeal[] };
+    const meals = ensureMealSlotKeys(Array.isArray(content.meals) ? content.meals : []);
+    if (!meals.length) return base;
+    const today = todayInTimezone(ctx.student.timezone);
+    const logs = await listMealLogsForDate(ctx.student.id, today);
+    const pct = adherencePctFromLogs(meals, logs);
+    if (pct == null) return base;
+    return {
+      text:
+        `Pelos registros de refeição de hoje, a aderência ficaria por volta de *${pct}%*.\n\n` +
+        'Confirma ou ajusta?',
+      parseMode: 'markdown',
+      buttons: [
+        { label: `✅ ~${pct}%`, data: String(pct) },
+        { label: '💯 100%', data: '100' },
+        { label: '👍 ~75%', data: '75' },
+        { label: '😐 ~50%', data: '50' },
+        { label: '👎 ~25%', data: '25' },
+      ],
+    };
+  } catch (err) {
+    logger.warn({ err, studentId: ctx.student.id }, 'não consegui pré-preencher aderência do check-in');
+    return base;
+  }
+}
+
 /** Resumo curto do check-in já feito hoje, pra quando o aluno manda /checkin de novo. */
 function checkinSummaryLine(existing: {
   diet_adherence_pct: number | null; workout_completed: boolean | null;
@@ -593,9 +640,10 @@ function checkinSummaryLine(existing: {
 
 async function startCheckinFresh(
   msg: InboundMessage,
+  ctx: StudentContext,
 ): Promise<OutboundMessage[]> {
   await setState(msg.channel, msg.externalId, 'checkin.diet', {});
-  return [checkinStepPrompt('diet')!];
+  return [await dietCheckinPrompt(ctx)];
 }
 
 /** Força reinício do check-in de hoje mesmo já completo (botão "Refazer tudo"). */
@@ -603,7 +651,7 @@ export async function restartCheckin(
   ctx: StudentContext,
   msg: InboundMessage,
 ): Promise<OutboundMessage[]> {
-  return startCheckinFresh(msg);
+  return startCheckinFresh(msg, ctx);
 }
 
 export async function startCheckin(
@@ -615,7 +663,10 @@ export async function startCheckin(
   // interrompido fica pra sempre mostrando o resumo antigo e nunca retoma.
   const state = await getState(msg.channel, msg.externalId);
   if (state?.step.startsWith('checkin.')) {
-    const prompt = checkinStepPrompt(state.step.slice('checkin.'.length));
+    const stepKey = state.step.slice('checkin.'.length);
+    const prompt = stepKey === 'diet'
+      ? await dietCheckinPrompt(ctx)
+      : checkinStepPrompt(stepKey);
     if (prompt) {
       return [{ text: 'Retomando seu check-in de onde você parou:', parseMode: 'plain' }, prompt];
     }
@@ -640,7 +691,7 @@ export async function startCheckin(
     ];
   }
 
-  return startCheckinFresh(msg);
+  return startCheckinFresh(msg, ctx);
 }
 
 export async function continueCheckin(

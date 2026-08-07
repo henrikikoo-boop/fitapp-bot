@@ -2,7 +2,7 @@ import dns from 'node:dns';
 import { config, features, loadVaultSecrets, refreshFeatures } from './config.js';
 import { logger } from './lib/logger.js';
 import { buildServer } from './server.js';
-import { closeTelegramMessageQueues, registerTelegramWebhook } from './messaging/telegram.js';
+import { closeTelegramMessageQueues, registerTelegramCommands, registerTelegramWebhook } from './messaging/telegram.js';
 import { startScheduler, stopScheduler } from './jobs/scheduler.js';
 import { assertWebhookDedupAvailable } from './repos/phase4.js';
 import { closeConversationLock } from './repos/conversation.js';
@@ -30,10 +30,11 @@ async function main(): Promise<void> {
   if (features.telegram) {
     try {
       await registerTelegramWebhook();
+      await registerTelegramCommands();
     } catch (err) {
       // Não derruba o processo: o servidor continua servindo a API e o painel
       // mesmo que a Telegram esteja fora no momento do boot.
-      logger.error({ err }, 'não consegui registrar o webhook do Telegram');
+      logger.error({ err }, 'não consegui registrar o webhook/comandos do Telegram');
     }
   }
 

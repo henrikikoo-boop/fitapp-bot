@@ -389,6 +389,8 @@ export const aiDietMealItemSchema = z.object({
 export const aiDietMealSchema = z.object({
   name: z.string().trim().min(1).max(120),
   time: z.string().trim().max(20).optional(),
+  /** Identificador estável da refeição (Etapa 8) — opcional na IA; o servidor preenche se faltar. */
+  slot_key: z.string().trim().min(1).max(64).optional(),
   items: z.array(aiDietMealItemSchema).min(1).max(30),
   notes: z.string().max(2000).optional(),
 });

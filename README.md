@@ -142,7 +142,7 @@ Detalhes em **[docs/SEGURANCA.md](docs/SEGURANCA.md)**.
 | [docs/ESCOPO.md](docs/ESCOPO.md) | etapas, entregáveis e o que falta — sem termos técnicos |
 | [docs/SETUP.md](docs/SETUP.md) | instalação, configuração de cada serviço e publicação |
 | [docs/SEGURANCA.md](docs/SEGURANCA.md) | proteções, rotação de credenciais e LGPD |
-| [docs/comandos-aluno.md](docs/comandos-aluno.md) | comandos do bot para o aluno (Telegram/WhatsApp) |
+| [docs/comandos-aluno.md](docs/comandos-aluno.md) | comandos do bot para o aluno (Telegram/WhatsApp), menu por categorias e Coach |
 | [docs/comandos-coach.md](docs/comandos-coach.md) | comandos do bot para o coach/profissional |
 | [docs/ESTRUTURA_PASTAS.md](docs/ESTRUTURA_PASTAS.md) | estrutura geral das pastas e organização do repositório |
 | [docs/newfeatures.md](docs/newfeatures.md) | visão e backlog de features com IA |

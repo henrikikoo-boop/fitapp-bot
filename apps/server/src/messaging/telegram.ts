@@ -360,4 +360,26 @@ export async function registerTelegramWebhook(): Promise<void> {
   logger.info({ url }, 'webhook do Telegram registrado');
 }
 
+/** Lista curta no menu `/` do app Telegram (máx. prático ~12). */
+const TELEGRAM_BOT_COMMANDS: { command: string; description: string }[] = [
+  { command: 'menu', description: 'Menu por categorias' },
+  { command: 'checkin', description: 'Check-in do dia' },
+  { command: 'peso', description: 'Registrar peso' },
+  { command: 'agua', description: 'Registrar água' },
+  { command: 'treinando', description: 'Registrar séries do treino' },
+  { command: 'refeicao', description: 'Registrar refeição' },
+  { command: 'dieta', description: 'Ver dieta' },
+  { command: 'treino', description: 'Ver treino' },
+  { command: 'progresso', description: 'Resumo de progresso' },
+  { command: 'coach', description: 'Coach: revisar ou ajustar plano' },
+  { command: 'perfil', description: 'Seus dados' },
+  { command: 'ajuda', description: 'Lista de comandos' },
+];
+
+/** Atualiza o menu de comandos `/` no Telegram. Idempotente. */
+export async function registerTelegramCommands(): Promise<void> {
+  await callApi('setMyCommands', { commands: TELEGRAM_BOT_COMMANDS });
+  logger.info({ count: TELEGRAM_BOT_COMMANDS.length }, 'comandos do Telegram registrados');
+}
+
 export type { TelegramUpdate };

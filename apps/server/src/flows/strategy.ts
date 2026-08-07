@@ -18,34 +18,144 @@ import { mainMenu } from './menu.js';
 import { sendProcessingStatus } from './processing-status.js';
 
 // -----------------------------------------------------------------------------
-// Segunda opinião de IA
+// Coach unificado: Revisar (ex–segunda opinião) | Propor ajuste (ex–Coach IA)
 // -----------------------------------------------------------------------------
 
-export async function startSecondOpinion(
-  ctx: StudentContext,
-  msg: InboundMessage,
-): Promise<OutboundMessage[]> {
-  if (!(await canUseAi(ctx.student))) {
-    throw new ForbiddenError(
-      'A segunda opinião faz parte do plano Assistente com IA. Manda /planos para ver como ativar.',
-    );
-  }
-  if (!features.ai) {
-    throw new DomainError('A IA está temporariamente indisponível.');
-  }
+export type CoachMode = 'review' | 'adapt';
 
-  await setState(msg.channel, msg.externalId, 'opinion.kind', {});
-  return [
-    {
-      text: '🧠 *Segunda opinião*\n\nUma revisão crítica do seu plano atual com base na anamnese e nos seus últimos check-ins (até 2 por mês no plano Full).',
+function coachGateMessage(kind: 'review' | 'adapt' | 'hub'): string {
+  if (kind === 'review') {
+    return 'A revisão de plano faz parte do plano Assistente com IA. Manda /planos para ver como ativar.';
+  }
+  if (kind === 'adapt') {
+    return 'O Coach faz parte do plano Assistente com IA. Manda /planos para ver como ativar.';
+  }
+  return 'O Coach faz parte do plano Assistente com IA. Manda /planos para ver como ativar.';
+}
+
+function kindPromptForMode(mode: CoachMode): OutboundMessage {
+  if (mode === 'review') {
+    return {
+      text:
+        '🔍 *Revisar plano*\n\n' +
+        'Uma leitura crítica do plano atual (anamnese + check-ins). *Não altera* seu plano. Até 2 revisões/mês no Full.\n\nQual plano?',
       parseMode: 'markdown',
       buttons: [
-        { label: '🥗 Dieta', data: 'opinion:diet' },
-        { label: '🏋️ Treino', data: 'opinion:workout' },
+        { label: '🥗 Dieta', data: 'coach:kind:diet' },
+        { label: '🏋️ Treino', data: 'coach:kind:workout' },
+        { label: '⬅️ Voltar', data: 'menu:coach' },
+      ],
+    };
+  }
+  return {
+    text:
+      '🔄 *Propor ajuste*\n\n' +
+      'Gero uma *nova proposta* com base nos seus registros. Nada muda até você aprovar.\n\nQual plano?',
+    parseMode: 'markdown',
+    buttons: [
+      { label: '🥗 Dieta', data: 'coach:kind:diet' },
+      { label: '🏋️ Treino', data: 'coach:kind:workout' },
+      { label: '⬅️ Voltar', data: 'menu:coach' },
+    ],
+  };
+}
+
+/** Entrada única do Coach. `preferredMode` pula a escolha (aliases /segundaopiniao e /ajustar). */
+export async function startCoach(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  preferredMode?: CoachMode,
+): Promise<OutboundMessage[]> {
+  if (!(await canUseAi(ctx.student))) {
+    throw new ForbiddenError(coachGateMessage(preferredMode ?? 'hub'));
+  }
+  if (!features.ai) {
+    throw new DomainError('O Coach está temporariamente indisponível.');
+  }
+
+  if (preferredMode) {
+    await setState(msg.channel, msg.externalId, 'coach.kind', { mode: preferredMode });
+    return [kindPromptForMode(preferredMode)];
+  }
+
+  await setState(msg.channel, msg.externalId, 'coach.mode', {});
+  return [
+    {
+      text:
+        '🧠 *Coach*\n\n' +
+        '• *Revisar* — opinião sobre o plano atual (não muda nada)\n' +
+        '• *Propor ajuste* — gera nova dieta/treino para você aprovar',
+      parseMode: 'markdown',
+      buttons: [
+        { label: '🔍 Revisar plano', data: 'coach:mode:review' },
+        { label: '🔄 Propor ajuste', data: 'coach:mode:adapt' },
+        { label: '⬅️ Voltar', data: 'menu:cat:plan' },
       ],
     },
   ];
 }
+
+export async function continueCoach(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  if (stepKey === 'mode') {
+    const mode: CoachMode | null =
+      input === 'coach:mode:review' ? 'review' : input === 'coach:mode:adapt' ? 'adapt' : null;
+    if (!mode) {
+      await clearState(msg.channel, msg.externalId);
+      return startCoach(ctx, msg);
+    }
+    await setState(msg.channel, msg.externalId, 'coach.kind', { mode });
+    return [kindPromptForMode(mode)];
+  }
+
+  if (stepKey === 'kind') {
+    const mode: CoachMode = draft.mode === 'adapt' ? 'adapt' : 'review';
+    const kind =
+      input === 'coach:kind:workout' || input === 'opinion:workout' || input === 'adapt:workout'
+        ? 'workout'
+        : input === 'coach:kind:diet' || input === 'opinion:diet' || input === 'adapt:diet'
+          ? 'diet'
+          : null;
+    if (!kind) return [kindPromptForMode(mode)];
+
+    if (mode === 'review') {
+      return continueSecondOpinion(
+        ctx,
+        msg,
+        kind === 'diet' ? 'opinion:diet' : 'opinion:workout',
+        'kind',
+        {},
+      );
+    }
+    return continueAdjustment(
+      ctx,
+      msg,
+      kind === 'diet' ? 'adapt:diet' : 'adapt:workout',
+      'kind',
+      {},
+    );
+  }
+
+  await clearState(msg.channel, msg.externalId);
+  return [mainMenu(ctx)];
+}
+
+/** Alias: abre Coach já em modo revisar. */
+export async function startSecondOpinion(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  return startCoach(ctx, msg, 'review');
+}
+
+// -----------------------------------------------------------------------------
+// Segunda opinião de IA (implementação — chamada pelo Coach modo revisar)
+// -----------------------------------------------------------------------------
 
 function overallLabel(overall: 'on_track' | 'needs_tweaks' | 'concerning'): string {
   return {
@@ -69,16 +179,7 @@ export async function continueSecondOpinion(
 
   const kind = input === 'opinion:workout' ? 'workout' : input === 'opinion:diet' ? 'diet' : null;
   if (!kind) {
-    return [
-      {
-        text: 'Escolhe uma das opções: dieta ou treino.',
-        parseMode: 'plain',
-        buttons: [
-          { label: '🥗 Dieta', data: 'opinion:diet' },
-          { label: '🏋️ Treino', data: 'opinion:workout' },
-        ],
-      },
-    ];
+    return [kindPromptForMode('review')];
   }
   await clearState(msg.channel, msg.externalId);
 
@@ -111,7 +212,7 @@ export async function continueSecondOpinion(
     if (err instanceof BillingProviderDeniedError) {
       return [
         {
-          text: 'Sua cota de segundas opiniões deste mês acabou (2 por mês no plano Full). Ela renova no próximo ciclo.',
+          text: 'Sua cota de revisões deste mês acabou (2 por mês no plano Full). Ela renova no próximo ciclo.',
           parseMode: 'plain',
         },
       ];
@@ -124,7 +225,7 @@ export async function continueSecondOpinion(
 
   const o = result.opinion;
   const lines = [
-    `🧠 *Segunda opinião — ${kind === 'diet' ? 'dieta' : 'treino'}*`,
+    `🔍 *Revisão — ${kind === 'diet' ? 'dieta' : 'treino'}*`,
     '',
     overallLabel(o.overall),
   ];
@@ -147,33 +248,15 @@ export async function continueSecondOpinion(
 }
 
 // -----------------------------------------------------------------------------
-// Coach IA: ajuste adaptativo do plano
+// Coach: ajuste adaptativo do plano (implementação — modo propor ajuste)
 // -----------------------------------------------------------------------------
 
+/** Alias: abre Coach já em modo propor ajuste. */
 export async function startAdjustment(
   ctx: StudentContext,
   msg: InboundMessage,
 ): Promise<OutboundMessage[]> {
-  if (!(await canUseAi(ctx.student))) {
-    throw new ForbiddenError(
-      'O Coach IA faz parte do plano Assistente com IA. Manda /planos para ver como ativar.',
-    );
-  }
-  if (!features.ai) {
-    throw new DomainError('O Coach IA está temporariamente indisponível.');
-  }
-
-  await setState(msg.channel, msg.externalId, 'adapt.kind', {});
-  return [
-    {
-      text: '🧠 *Coach IA — ajuste de plano*\n\nGero uma nova proposta ajustada pelos seus últimos registros (check-ins, peso e plano atual). Nada muda até você aprovar.',
-      parseMode: 'markdown',
-      buttons: [
-        { label: '🥗 Ajustar dieta', data: 'adapt:diet' },
-        { label: '🏋️ Ajustar treino', data: 'adapt:workout' },
-      ],
-    },
-  ];
+  return startCoach(ctx, msg, 'adapt');
 }
 
 export async function continueAdjustment(
@@ -245,7 +328,7 @@ export async function continueAdjustment(
 
   const messages: OutboundMessage[] = [
     {
-      text: `🧠 *Coach IA* — ${header}\n\n${body}`,
+      text: `🧠 *Coach* — ${header}\n\n${body}`,
       parseMode: 'markdown',
     },
   ];

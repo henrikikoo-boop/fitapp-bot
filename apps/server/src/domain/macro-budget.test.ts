@@ -10,7 +10,7 @@ function makeStudent(over: Partial<Student> = {}): Student {
     terms_accepted_at: '2026-01-01T00:00:00Z', health_disclaimer_ack_at: '2026-01-01T00:00:00Z',
     last_seen_at: null, created_at: '2026-01-01T00:00:00Z',
     checkin_cadence: 'daily', reminder_hour: 19, communication_tone: 'friendly',
-    wants_weight_reminder: true, wants_weekly_summary: true, first_commitment: null, first_weekly_summary_at: null,
+    wants_weight_reminder: true, wants_weekly_summary: true, wants_meal_reminder: false, first_commitment: null, first_weekly_summary_at: null,
     consecutive_missed_checkins: 0,
     ...over,
   };

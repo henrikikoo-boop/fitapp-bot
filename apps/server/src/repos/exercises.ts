@@ -93,7 +93,13 @@ export async function getExerciseById(id: string): Promise<Exercise | null> {
 export async function getExercisesByIds(ids: readonly string[]): Promise<Exercise[]> {
   if (ids.length === 0) return [];
   const { db } = getDrizzleConnection();
-  const rows = (await db.execute(sql`${BASE_SELECT} where e.id = any(${ids})`)).rows;
+  // Drizzle/pg não embute JS array como uuid[] em `= any($1)` — vira scalar e
+  // o Postgres responde `op ANY/ALL (array) requires array on right side`.
+  // `IN (...)` com um placeholder por id é o caminho estável aqui.
+  const rows = (await db.execute(sql`
+    ${BASE_SELECT}
+    where e.id in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
+  `)).rows;
   return (rows as unknown as Array<Record<string, unknown>>).map(toExercise);
 }
 
@@ -115,19 +121,24 @@ export async function listExerciseCandidates(filter: ExerciseCandidateFilter): P
   const { db } = getDrizzleConnection();
   const conditions = [];
   if (filter.muscleGroups?.length) {
+    const groups = [...filter.muscleGroups];
     conditions.push(sql`exists (
       select 1 from exercise_muscles em
-      where em.exercise_id = e.id and em.role = 'primary' and em.muscle_group_id = any(${[...filter.muscleGroups]})
+      where em.exercise_id = e.id and em.role = 'primary'
+        and em.muscle_group_id in (${sql.join(groups.map((g) => sql`${g}`), sql`, `)})
     )`);
   }
   if (filter.equipment?.length) {
-    conditions.push(sql`e.equipment && ${[...filter.equipment]}`);
+    // overlap (`&&`) exige text[] tipado — `ARRAY[...]::text[]` via placeholders.
+    const eq = [...filter.equipment];
+    conditions.push(sql`e.equipment && array[${sql.join(eq.map((item) => sql`${item}`), sql`, `)}]::text[]`);
   }
   if (filter.difficulty) {
     conditions.push(sql`e.difficulty = ${filter.difficulty}`);
   }
   if (filter.excludeContraindications?.length) {
-    conditions.push(sql`not (e.contraindication_tags && ${[...filter.excludeContraindications]})`);
+    const tags = [...filter.excludeContraindications];
+    conditions.push(sql`not (e.contraindication_tags && array[${sql.join(tags.map((t) => sql`${t}`), sql`, `)}]::text[])`);
   }
 
   const whereClause = conditions.length

@@ -9,7 +9,7 @@ import {
 import { suggestFirstCommitment } from '../domain/barriers.js';
 import type { AdherenceBarrier } from '../repos/adherence.js';
 import { recordWeightOnDay, todayInTimezone } from '../repos/tracking.js';
-import { scheduleFirstWeeklySummary, scheduleNextCheckinReminder } from '../jobs/scheduler.js';
+import { scheduleFirstWeeklySummary, scheduleMealRemindersForStudent, scheduleNextCheckinReminder } from '../jobs/scheduler.js';
 import { ANAMNESIS_STEPS, ANAMNESIS_SECTIONS, nextStep, nextStepInSection, splitAnswers, stepById, progressLabel, type AnswerValue } from './anamnesis.js';
 import { hasCompletedAnamnesis, mainMenu, welcome } from './menu.js';
 import type { Anamnesis } from '../lib/db.js';
@@ -154,6 +154,11 @@ async function finishAnamnesis(
   void scheduleFirstWeeklySummary(ctx.student.id, ctx.student.timezone, firstWeeklySummaryAt, reminderHour).catch((err) =>
     logger.warn({ err, studentId: ctx.student.id }, 'não consegui agendar o primeiro resumo semanal'),
   );
+  if (studentPatch.wants_meal_reminder === true) {
+    void scheduleMealRemindersForStudent(ctx.student.id).catch((err) =>
+      logger.warn({ err, studentId: ctx.student.id }, 'não consegui agendar lembretes de refeição'),
+    );
+  }
 
   // O peso da anamnese vira o primeiro ponto da série histórica — senão o
   // gráfico de progresso começaria vazio até o primeiro /peso. Único ponto

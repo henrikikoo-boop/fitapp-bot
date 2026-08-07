@@ -109,7 +109,7 @@ describe('navegação entre passos', () => {
   });
 
   test('devolve null ao terminar', () => {
-    assert.equal(nextStep({ sex: 'male' }, 'wants_weekly_summary'), null);
+    assert.equal(nextStep({ sex: 'male' }, 'wants_meal_reminder'), null);
   });
 
   test('segue do bloco 1 (segurança) para o bloco 2 (objetivo) sem pular nada', () => {
@@ -154,6 +154,7 @@ describe('splitAnswers', () => {
       communication_tone: 'direct',
       wants_weight_reminder: false,
       wants_weekly_summary: true,
+      wants_meal_reminder: false,
     });
 
     assert.deepEqual(studentPatch, {
@@ -162,6 +163,7 @@ describe('splitAnswers', () => {
       communication_tone: 'direct',
       wants_weight_reminder: false,
       wants_weekly_summary: true,
+      wants_meal_reminder: false,
     });
     assert.equal(anamnesisColumns.success_definition, 'Roupa X voltar a servir');
     assert.equal(anamnesisColumns.primary_barrier, 'lack_of_time');

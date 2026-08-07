@@ -10,24 +10,28 @@ import {
   type AiSecondOpinion,
   type AiWorkoutOutput,
 } from '@fitapp/contracts';
+import { ensureMealSlotKeys } from '../domain/meal-slots.js';
 
 /**
  * The LLM is only allowed to choose descriptive items. Numeric nutrition
  * fields returned by a provider are intentionally discarded: the authoritative
  * calorie and macro values live in the deterministic target columns.
  */
+
 export function parseDietOutput(value: unknown): AiDietOutput {
   return aiDietOutputSchema.parse(value);
 }
 
 export function sanitizeDietOutput(output: AiDietOutput) {
+  const meals = ensureMealSlotKeys(output.meals).map((meal) => ({
+    name: meal.name,
+    slot_key: meal.slot_key,
+    ...(meal.time ? { time: meal.time } : {}),
+    items: meal.items.map((item) => ({ food: item.food, qty: item.qty, unit: item.unit })),
+    ...(meal.notes ? { notes: meal.notes } : {}),
+  }));
   return {
-    meals: output.meals.map((meal) => ({
-      name: meal.name,
-      ...(meal.time ? { time: meal.time } : {}),
-      items: meal.items.map((item) => ({ food: item.food, qty: item.qty, unit: item.unit })),
-      ...(meal.notes ? { notes: meal.notes } : {}),
-    })),
+    meals,
     ...(output.notes ? { notes: output.notes } : {}),
   };
 }

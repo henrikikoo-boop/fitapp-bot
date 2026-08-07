@@ -1,5 +1,5 @@
 import { features } from '../config.js';
-import { db, unwrap, type ChannelKind, type CheckinCadence, type CommunicationTone } from '../lib/db.js';
+import { db, unwrap, unwrapMaybe, type ChannelKind, type CheckinCadence, type CommunicationTone } from '../lib/db.js';
 import { logger } from '../lib/logger.js';
 import { telegramAdapter } from '../messaging/telegram.js';
 import { whatsappAdapter } from '../messaging/whatsapp.js';
@@ -144,6 +144,87 @@ export async function scheduleNextWeeklySummary(
 }
 
 /**
+ * Agenda lembretes de refeição (Etapa 8) — um job por slot do plano ativo.
+ * Opt-in (`wants_meal_reminder`). Cancela pendentes e recria a corrente.
+ */
+export async function scheduleMealRemindersForStudent(
+  studentId: string,
+  excludeJobId?: string,
+): Promise<void> {
+  let cancel = db
+    .from('scheduled_jobs')
+    .delete()
+    .eq('student_id', studentId)
+    .eq('job_type', 'meal_reminder')
+    .is('completed_at', null);
+  if (excludeJobId) cancel = cancel.neq('id', excludeJobId);
+  await cancel;
+
+  const student = unwrapMaybe<{ timezone: string; status: string; wants_meal_reminder: boolean }>(
+    await db.from('students').select('timezone, status, wants_meal_reminder').eq('id', studentId).maybeSingle(),
+  );
+  if (!student || student.status !== 'active' || !student.wants_meal_reminder) return;
+
+  const plan = unwrapMaybe<{ id: string; content: unknown }>(
+    await db
+      .from('plans')
+      .select('id, content')
+      .eq('student_id', studentId)
+      .eq('kind', 'diet')
+      .eq('status', 'active')
+      .maybeSingle(),
+  );
+  if (!plan) return;
+
+  const { ensureMealSlotKeys, parseMealHour, DEFAULT_MEAL_HOURS } = await import('../domain/meal-slots.js');
+  const content = plan.content as { meals?: Array<{ name?: string; time?: string; slot_key?: string }> };
+  const meals = ensureMealSlotKeys(
+    (Array.isArray(content.meals) ? content.meals : []).map((m) => ({
+      name: m.name ?? 'Refeição',
+      time: m.time,
+      slot_key: m.slot_key,
+      items: [{ food: '—', qty: 1, unit: 'porção' }],
+    })),
+  );
+
+  for (let i = 0; i < meals.length; i++) {
+    const meal = meals[i]!;
+    const hour = parseMealHour(meal.time) ?? DEFAULT_MEAL_HOURS[i % DEFAULT_MEAL_HOURS.length]!;
+    const runAt = nextLocalOccurrence(student.timezone, hour);
+    await enqueue({
+      jobType: 'meal_reminder',
+      studentId,
+      runAt,
+      payload: {
+        slotKey: meal.slot_key,
+        mealName: meal.name,
+        planId: plan.id,
+        hourLocal: hour,
+      },
+      idempotencyKey: `${studentId}:meal:${meal.slot_key}:${runAt.toISOString().slice(0, 10)}`,
+    });
+  }
+}
+
+/** Re-arma um único slot para o dia seguinte (após enviar o lembrete). */
+async function scheduleNextMealReminder(
+  studentId: string,
+  timezone: string,
+  hourLocal: number,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const runAt = nextLocalOccurrence(timezone, hourLocal);
+  const slotKey = String(payload.slotKey ?? 'meal');
+  await enqueue({
+    jobType: 'meal_reminder',
+    studentId,
+    runAt,
+    payload,
+    idempotencyKey: `${studentId}:meal:${slotKey}:${runAt.toISOString().slice(0, 10)}`,
+  });
+}
+
+/**
  * Próxima ocorrência de `hourLocal` no fuso indicado, em UTC.
  *
  * Calcula o deslocamento do fuso pela diferença entre o mesmo instante
@@ -284,6 +365,9 @@ async function runJob(
     case 'weekly_summary':
       if (studentId) await sendWeeklySummary(studentId, jobId);
       break;
+    case 'meal_reminder':
+      if (studentId) await sendMealReminder(studentId, payload, jobId);
+      break;
     case 'custom_message':
       if (studentId) await sendToStudent(studentId, String(payload.text ?? ''));
       break;
@@ -353,6 +437,58 @@ async function sendWeeklySummary(studentId: string, jobId: string): Promise<void
 
   if (student.status === 'active') {
     await scheduleNextWeeklySummary(studentId, student.timezone, student.reminder_hour, jobId);
+  }
+}
+
+/** Lembrete de refeição opt-in (Etapa 8). */
+async function sendMealReminder(
+  studentId: string,
+  payload: Record<string, unknown>,
+  _jobId: string,
+): Promise<void> {
+  const student = unwrapMaybe<{ timezone: string; status: string; wants_meal_reminder: boolean }>(
+    await db.from('students').select('timezone, status, wants_meal_reminder').eq('id', studentId).maybeSingle(),
+  );
+  if (!student || student.status !== 'active') return;
+
+  const slotKey = String(payload.slotKey ?? '');
+  const mealName = String(payload.mealName ?? 'Refeição');
+  const hourLocal = Number(payload.hourLocal ?? 12);
+  const planId = typeof payload.planId === 'string' ? payload.planId : null;
+
+  if (student.wants_meal_reminder && slotKey) {
+    const today = todayInTimezone(student.timezone);
+    const { getMealLogForSlot } = await import('../repos/meal-logs.js');
+    const existing = await getMealLogForSlot({
+      studentId,
+      slotKey,
+      referenceDate: today,
+    });
+    if (!existing) {
+      const preview = typeof payload.preview === 'string' ? payload.preview : '';
+      const text =
+        `🍽️ Hora do *${mealName}*${preview ? ` (${preview})` : ''}, conforme seu plano.\n\nComo foi?`;
+      await sendToStudent(
+        studentId,
+        text,
+        [
+          { label: '✅ Conforme o plano', data: `meal:q:p:${slotKey}`.slice(0, 64) },
+          { label: '🔁 Outra coisa', data: `meal:q:u:${slotKey}`.slice(0, 64) },
+          { label: '📸 Foto', data: `meal:q:f:${slotKey}`.slice(0, 64) },
+          { label: '❌ Não comi', data: `meal:q:k:${slotKey}`.slice(0, 64) },
+        ],
+        'markdown',
+      );
+    }
+  }
+
+  if (student.status === 'active' && student.wants_meal_reminder) {
+    await scheduleNextMealReminder(studentId, student.timezone, hourLocal, {
+      slotKey,
+      mealName,
+      planId,
+      hourLocal,
+    });
   }
 }
 

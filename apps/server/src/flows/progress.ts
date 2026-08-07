@@ -25,6 +25,7 @@ import {
 import { listAdherenceEvents } from '../repos/adherence.js';
 import { listWeeklyMetrics } from '../repos/weekly-metrics.js';
 import { getActivePlan } from '../repos/plans.js';
+import { summarizeMealSlotAdherence } from '../repos/meal-logs.js';
 import { generateProgressSummary } from '../ai/generate.js';
 import { sendProcessingStatus } from './processing-status.js';
 
@@ -73,7 +74,8 @@ export async function showReport(ctx: StudentContext): Promise<OutboundMessage[]
   const student = ctx.student;
   const sinceDate = todayInTimezone(student.timezone, new Date(Date.now() - periodDays * 86_400_000));
 
-  const [checkins, measurements, skinfolds, anamnesis, activePlan, adherenceEvents, weeklyMetrics] = await Promise.all([
+  const toDate = todayInTimezone(student.timezone);
+  const [checkins, measurements, skinfolds, anamnesis, activePlan, adherenceEvents, weeklyMetrics, mealSlots] = await Promise.all([
     listCheckins(student.id, periodDays),
     listMeasurements(student.id, 30),
     listSkinfoldAssessments(student.id, 30),
@@ -81,6 +83,7 @@ export async function showReport(ctx: StudentContext): Promise<OutboundMessage[]
     getActivePlan(student.id, 'diet'),
     listAdherenceEvents(student.id, sinceDate),
     listWeeklyMetrics(student.id, weekStartFor(sinceDate)),
+    summarizeMealSlotAdherence({ studentId: student.id, fromDate: sinceDate, toDate }),
   ]);
 
   const stats = computeProgress(checkins, measurements, periodDays);
@@ -152,6 +155,11 @@ export async function showReport(ctx: StudentContext): Promise<OutboundMessage[]
       weeks: weeklyMetrics.map((week) => ({
         weekLabel: formatShortDate(week.weekStart), adherencePct: week.adherencePct,
         daysRegistered: week.daysRegistered, recoveredAfterGap: week.recoveredAfterGap,
+      })),
+      mealSlots: mealSlots.map((s) => ({
+        mealName: s.mealName,
+        asPlannedPct: s.asPlannedPct,
+        loggedDays: s.loggedDays,
       })),
     },
     page5: nextCycle,

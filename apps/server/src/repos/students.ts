@@ -26,7 +26,7 @@ export async function findStudentByChannel(
            s.privacy_consent_at, s.data_processing_consent_at,
            s.communications_consent_at, s.last_seen_at, s.created_at,
            s.updated_at, s.checkin_cadence, s.reminder_hour, s.communication_tone,
-           s.wants_weight_reminder, s.wants_weekly_summary, s.first_commitment,
+           s.wants_weight_reminder, s.wants_weekly_summary, s.wants_meal_reminder, s.first_commitment,
            s.first_weekly_summary_at, s.consecutive_missed_checkins
     from student_channels sc
     join students s on s.id = sc.student_id
@@ -114,6 +114,7 @@ function drizzleStudent(row: Record<string, unknown>): Student {
     communication_tone: (row.communication_tone as Student['communication_tone']) ?? 'friendly',
     wants_weight_reminder: (row.wants_weight_reminder as boolean | null) ?? true,
     wants_weekly_summary: (row.wants_weekly_summary as boolean | null) ?? true,
+    wants_meal_reminder: (row.wants_meal_reminder as boolean | null) ?? false,
     first_commitment: (row.first_commitment as string | null) ?? null,
     first_weekly_summary_at: (row.first_weekly_summary_at as string | null) ?? null,
     consecutive_missed_checkins: row.consecutive_missed_checkins === null || row.consecutive_missed_checkins === undefined ? 0 : Number(row.consecutive_missed_checkins),
@@ -140,7 +141,7 @@ export async function updateStudent(
   patch: Partial<Pick<Student,
     | 'full_name' | 'birth_date' | 'sex' | 'height_cm' | 'status' | 'email'
     | 'checkin_cadence' | 'reminder_hour' | 'communication_tone'
-    | 'wants_weight_reminder' | 'wants_weekly_summary' | 'first_commitment' | 'first_weekly_summary_at'
+    | 'wants_weight_reminder' | 'wants_weekly_summary' | 'wants_meal_reminder' | 'first_commitment' | 'first_weekly_summary_at'
     | 'consecutive_missed_checkins'
   >>,
 ): Promise<Student> {
@@ -157,6 +158,7 @@ export async function updateStudent(
   if ('communication_tone' in patch) set.communicationTone = patch.communication_tone;
   if ('wants_weight_reminder' in patch) set.wantsWeightReminder = patch.wants_weight_reminder;
   if ('wants_weekly_summary' in patch) set.wantsWeeklySummary = patch.wants_weekly_summary;
+  if ('wants_meal_reminder' in patch) set.wantsMealReminder = patch.wants_meal_reminder;
   if ('first_commitment' in patch) set.firstCommitment = patch.first_commitment;
   if ('first_weekly_summary_at' in patch) set.firstWeeklySummaryAt = patch.first_weekly_summary_at;
   if ('consecutive_missed_checkins' in patch) set.consecutiveMissedCheckins = patch.consecutive_missed_checkins;

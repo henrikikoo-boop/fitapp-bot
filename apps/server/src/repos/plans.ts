@@ -105,6 +105,12 @@ export async function activatePlan(planId: string): Promise<Plan> {
     data: { kind: activated.kind, source: activated.source, createdBy: activated.created_by },
   }).catch((err) => logger.warn({ err, planId: activated.id }, 'não consegui registrar strategy.activated'));
 
+  if (activated.kind === 'diet') {
+    void import('../jobs/scheduler.js')
+      .then(({ scheduleMealRemindersForStudent }) => scheduleMealRemindersForStudent(activated.student_id))
+      .catch((err) => logger.warn({ err, planId: activated.id }, 'não consegui agendar lembretes de refeição'));
+  }
+
   return activated;
 }
 

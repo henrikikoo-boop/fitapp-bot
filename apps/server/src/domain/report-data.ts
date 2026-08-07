@@ -105,6 +105,8 @@ export interface ReportData {
 
   page4: AdherenceSummary & {
     weeks: { weekLabel: string; adherencePct: number | null; daysRegistered: number; recoveredAfterGap: boolean }[];
+    /** Etapa 8 — aderência por slot de refeição (quando há meal_logs no período). */
+    mealSlots?: { mealName: string; asPlannedPct: number | null; loggedDays: number }[];
   };
 
   page5: NextCycleSummary;

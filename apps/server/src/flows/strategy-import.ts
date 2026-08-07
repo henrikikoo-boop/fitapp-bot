@@ -13,6 +13,7 @@ import {
 } from '../repos/strategy-imports.js';
 import { extractStrategyFromImages, extractStrategyFromText } from '../ai/strategy-import.js';
 import { activatePlan, createPlan } from '../repos/plans.js';
+import { ensureMealSlotKeys } from '../domain/meal-slots.js';
 import { canUseAi } from '../billing/plans.js';
 import { AiUnavailableError } from '../ai/client.js';
 import { mainMenu } from './menu.js';
@@ -190,7 +191,10 @@ export async function confirmStrategyImportById(ctx: StudentContext, importId: s
     studentId: ctx.student.id,
     kind: 'diet',
     title: draft.title,
-    content: { meals: draft.meals, ...(notesParts.length ? { notes: notesParts.join(' ') } : {}) },
+    content: {
+      meals: ensureMealSlotKeys(draft.meals),
+      ...(notesParts.length ? { notes: notesParts.join(' ') } : {}),
+    },
     createdBy: 'student',
     source: draft.professional_name ? 'imported_professional' : 'imported_other',
     targetKcal: draft.target_kcal,

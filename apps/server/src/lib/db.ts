@@ -54,6 +54,8 @@ export interface Student {
   communication_tone: CommunicationTone;
   wants_weight_reminder: boolean;
   wants_weekly_summary: boolean;
+  /** Lembrete de refeição por horário do plano — opt-in (Etapa 8). */
+  wants_meal_reminder: boolean;
   first_commitment: string | null;
   first_weekly_summary_at: string | null;
   /** Lembretes adaptativos (cadia-refactor.md §13) — zera a cada check-in. */
@@ -163,6 +165,8 @@ export interface DietMealItem {
 export interface DietMeal {
   name: string;
   time?: string;
+  /** Identificador estável (Etapa 8). Preenchido na geração/importação. */
+  slot_key?: string;
   items: DietMealItem[];
   notes?: string;
 }

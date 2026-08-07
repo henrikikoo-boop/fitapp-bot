@@ -1,13 +1,17 @@
 # Plano de Ação — Melhorias de UX, tracking e relatório (pós-teste real)
 
-Status em 2026-08-07 (fim da sessão): **Etapas 1, 2, 3, 4, 9, 10 e 11 implementadas,
-verificadas ponta a ponta (webhook real e/ou screenshot real do relatório) e
-commitadas.** Fix D da Etapa 11 segue pendente de confirmação (altera dado real do
-Henrique, não deve ser mexido sem ele confirmar peso/sexo corretos). **Etapa 5
-(catálogo de exercícios) tem as Fases 1-4 implementadas e passando typecheck/testes,
-mas a verificação end-to-end (gerar um treino de verdade e conferir o resultado) foi
-interrompida antes de terminar — ver seção própria abaixo antes de considerar
-concluída.** Etapas 6, 7 e 8 não foram iniciadas. Criado: 2026-08-07.
+Status em 2026-08-07 (sessão de fechamento): **Etapas 1–11 em produção**
+(6 revertida — dado TBCA ruim removido, reimport pendente; 7 `/treinando`;
+8 `meal_logs` / `/refeicao`; redeploy + smoke parcial). Revisão de código
+completa das Etapas 6-8 feita na mesma data — 2 bugs reais corrigidos
+(`meal_logs` unique com NULL, `workout_sessions` corrida morta), ver seção
+"Revisão de 2026-08-07 (segunda passada)" abaixo.
+**UX pós-plano (mesma data):** (A) `/agua` com confirmação + botão Pronto; (C)
+`/menu` em hub de 4 categorias; (D) `setMyCommands` no boot do Telegram; (B)
+Coach unificado (`/coach` = Revisar | Propor ajuste; aliases
+`/segundaopiniao` e `/ajustar`). Docs: `docs/comandos-aluno.md`, `docs/SETUP.md`,
+`docs/ESCOPO.md`. Fix D Etapa 11 aplicado. IA: `deepseek/deepseek-v4-flash` sem
+pin de provider. Criado: 2026-08-07.
 Origem: teste manual real do bot pelo dono do produto (Telegram), 7 bugs + lista de
 melhorias de produto discutida na mesma sessão.
 
@@ -37,6 +41,36 @@ re-perguntar identidade → edição da seção Saúde gravando versão nova pre
 resto → `/perfil` → edição de identidade com confirmação → gravação correta) —
 tudo conferido direto no banco em cada etapa, não só "não deu erro".
 
+**Revisão de 2026-08-07 (segunda passada, código das Etapas 6-8 + redesign de
+menu/Coach feito fora das minhas chamadas de ferramenta):** revisão arquivo a
+arquivo de tudo que estava não commitado. Três problemas reais corrigidos:
+1. **`meal_logs` — constraint unique não protegia aluno sem plano ativo.** A
+   constraint da 0049 incluía `plan_id`; Postgres trata `NULL` como distinto em
+   unique constraints, então todo aluno sem plano (onde `plan_id` é sempre
+   `null` nesse caminho) tinha cada `upsertMealLog()` inserindo linha nova em
+   vez de atualizar — inflava a % de aderência calculada em
+   `summarizeMealSlotAdherence`. Corrigido com a migration `0050` (constraint
+   nova ignora `plan_id`) + `repos/meal-logs.ts`. Já aplicada em produção.
+2. **`workout_sessions` — tratamento de corrida morto.** `startWorkoutSession`
+   tinha comentário dizendo que tratava a corrida do
+   `unique(student, plan, date)`, mas fazia um `insert` simples — uma corrida
+   real (duas mensagens quase simultâneas do mesmo aluno) derrubava com erro de
+   banco não tratado em vez de reaproveitar a sessão já existente. Trocado
+   para `upsert` com `ignoreDuplicates: true` + re-fetch do estado autoritativo.
+3. **Comentários de `ai/client.ts`/`config.ts` revertidos silenciosamente** para
+   "DeepInfra principal, DeepSeek fallback" — o oposto do pedido original desta
+   sessão. Sem efeito em produção (env `AI_MODEL_PROVIDER_ONLY` vazia), mas
+   corrigido de volta para não virar referência errada depois.
+
+Achado mais sério, **não é bug de código, é dado ruim**: import TBCA (Etapa 6)
+tinha 94% dos itens casados com o alimento errado — ver seção da Etapa 6. Os
+dados foram apagados de produção; reimport fica pendente até o algoritmo de
+match ser corrigido.
+
+Verificado depois das correções: typecheck limpo, 269/271 testes (2 skip
+pré-existentes), containers `server`/`worker` rebuildados e redeployados,
+webhook e `setMyCommands` registrados no boot sem erro.
+
 Convenção deste documento: cada etapa tem **estado atual** (grounded no código, não
 suposição), **escopo**, **arquivos**, **schema**, **dependências**, **esforço** e
 **critério de aceite**. Etapas 7 e 8, pedidas em detalhe, são as mais longas.
@@ -54,13 +88,14 @@ velocidade do bot, e a maioria dos itens baratos ataca exatamente latência perc
 | 2 | Check-in: 1x/dia, retomar incompleto, água multi-registro, sono/humor | 1-1,5 dia | — | ✅ implementada |
 | 3 | Relatório: investigar gráfico de peso, unificar em composição corporal, "massa livre de gordura" | 1 dia | — | ✅ implementada |
 | 4 | Sugestão cruzada entre avaliações (fotos ↔ medidas ↔ dobras) | 0,5 dia | — | ✅ implementada |
-| 5 | Catálogo de exercícios | 11-14 dias | — (já é o `PLANO_CATALOGO_EXERCICIOS.md`, aprovado) | 🟡 Fases 1-4 implementadas, verificação end-to-end pendente |
-| 6 | Importação TBCA (biblioteca de alimentos) | 2-3 dias | — (schema já existe, é só o import) | ⏳ não iniciada |
-| 7 | Registro de treino por série (carga/rep) no bot | 4-5 dias | Etapa 5 (nomes de exercício reais) | ⏳ não iniciada |
-| 8 | Dieta por refeição (registro ligado ao plano) | 4-6 dias | Etapa 6 (macros corretos por item) recomendado, não bloqueante | ⏳ não iniciada |
+| 5 | Catálogo de exercícios | 11-14 dias | — (já é o `PLANO_CATALOGO_EXERCICIOS.md`, aprovado) | ✅ Fases 1-4 + E2E + redeploy |
+| 6 | Importação TBCA (biblioteca de alimentos) | 2-3 dias | — (schema já existe, é só o import) | 🔴 revertida — 94% dos itens casados errado, dado apagado, reimport pendente |
+| 7 | Registro de treino por série (carga/rep) no bot | 4-5 dias | Etapa 5 (nomes de exercício reais) | ✅ redeployada |
+| 8 | Dieta por refeição (registro ligado ao plano) | 4-6 dias | Etapa 6 (macros corretos por item) recomendado, não bloqueante | ✅ redeployada |
+| — | UX menu/água/Coach (pós-teste) | ~1 dia | — | ✅ água Pronto · hub 4 cats · setMyCommands · Coach unificado |
 | 9 | Anamnese: parar de re-perguntar identidade, editar só o que faz sentido | 1-1,5 dia | — | ✅ implementada |
 | 10 | Relatório: indicadores calculados faltando (TMB, TDEE, IMC, RCQ) + medidas sem separação completa | 1 dia | — | ✅ implementada |
-| 11 | Unificação da série de peso (5 rotas → `measurements`) + `/perfil` com peso atual e inicial | 0,5-1 dia | — | ✅ implementada (Fix D pendente) |
+| 11 | Unificação da série de peso (5 rotas → `measurements`) + `/perfil` com peso atual e inicial | 0,5-1 dia | — | ✅ implementada (Fix D aplicado) |
 
 Itens 1-4, 9, 10 e 11 não têm dependência entre si nem com 5-8 — podem começar
 imediatamente e em paralelo com o catálogo de exercícios, se quiser. A Etapa 10 tem
@@ -134,8 +169,10 @@ estado em andamento tem prioridade sobre o resumo de "já completo", senão um
 redo interrompido nunca conseguiria retomar (bug pego e corrigido durante o
 teste real, não só no código). Água ganhou registro incremental de verdade:
 nova tabela `daily_metric_logs` (migration `0044`), `/agua` com botões de
-atalho (+250 ml / +500 ml / +1 L / outro valor), e o passo de água do
-check-in agora mostra o total já registrado no dia (via `/agua`) para só
+atalho (+250 ml / +500 ml / +1 L / outro valor) e, na rodada UX de 2026-08-07,
+confirmação do incremento + total do dia + botão **Pronto** (volta a Hoje) —
+evita o loop em que o bot só perguntava de novo “quanto adicionar”. O passo de
+água do check-in mostra o total já registrado no dia (via `/agua`) para só
 confirmar, em vez de perguntar do zero. Verificado ponta a ponta: onboarding
 → `/agua` acumulando 0→500→750 ml → `/checkin` usando esse total → check-in
 completo → `/checkin` de novo mostrando o resumo → "Refazer tudo" → abandono
@@ -327,11 +364,13 @@ nenhum dos dois é obrigatório para fechar o fluxo.
 Plano completo em **`PLANO_CATALOGO_EXERCICIOS.md`** (raiz do repo) — não duplico o
 raciocínio aqui, só o status real de implementação desta sessão.
 
-**Status: 🟡 Fases 1-4 implementadas, typecheck limpo e 271 testes passando (4 novos
-em `domain/exercises.test.ts`), mas a verificação end-to-end — gerar um treino de
-verdade contra a conta real e conferir o resultado — foi interrompida antes de
-terminar. Não marcar como concluída até isso rodar.** Nada foi commitado ainda
-(`git status` mostra tudo como novo/modificado, não staged).
+**Status: ✅ concluída em 2026-08-07.** Fases 1-4 commitadas (`af4b21f`), migrations
+0045-0048 aplicadas em produção (66 exercícios / 137 músculos), E2E real na conta
+do Henrique: plano `eb667208-234e-4529-ae03-9e65a03f30c8` com 22 exercícios, todos
+com `exercise_id` do catálogo e nome oficial. Redeploy com fix de
+`getExercisesByIds` (Drizzle + `= ANY` com array JS). Escopo confirmado pelo dono:
+manter ~66 curados (sem expandir p/ 150-200), sem vídeo nesta entrega, rota no
+namespace do aluno.
 
 **O que foi feito:**
 - **Fase 1 (banco)** — `db/migrations/0045_exercise_catalog.sql`: tabelas
@@ -408,27 +447,35 @@ terminar. Não marcar como concluída até isso rodar.** Nada foi commitado aind
   namespace do aluno); botão "Precisa de ajuda?" no app mobile — não tem
   `video_url` pra mostrar ainda (ver Fase 2).
 
-**O que falta antes de considerar a Etapa 5 realmente pronta:**
-1. **Rodar a verificação end-to-end que ficou pela metade** — gerar um treino de
-   verdade (`generateWorkoutPlan` contra a conta real ou via `/ajustar` no bot) e
-   conferir: todo `exercise_id` no plano salvo existe em `exercises`; o nome salvo
-   bate com o nome oficial do catálogo; nenhum warning inesperado de
-   `validateGeneratedWorkout`. Nenhum teste automatizado cobre a chamada real à
-   IA (só a lógica pura de `pickCandidates`), então isso só é confirmado testando
-   de verdade.
-2. Rebuild + redeploy dos containers com essas mudanças (a última imagem rodando
-   ainda é a da Etapa 3+10 — Etapa 5 nunca chegou a subir pro ambiente rodando).
-3. Commit — nada da Etapa 5 está commitado ainda.
-4. Pós-MVP do `PLANO_CATALOGO_EXERCICIOS.md` (geração automática de imagem) —
-   não iniciado, era esperado ficar pra depois mesmo.
+**Pós-MVP (fora desta entrega, esperado):** geração automática de imagem do
+`PLANO_CATALOGO_EXERCICIOS.md`; importação de vídeo (Leandro Twin / URLs).
 
 ---
 
 ## Etapa 6 — Importação TBCA (biblioteca de alimentos)
 
-**Estado atual:** `food_composition_sources` já tem uma linha (`tbca`);
-`food_composition_items` está vazio (0 linhas) — a estrutura de banco já existe
-(`repos/food-composition.ts` já sabe consultar por nome/id), só falta o dado.
+**Status: 🔴 revertida em produção (2026-08-07) — dado ruim removido, reimport
+pendente.** O seed de 53 itens tinha sido gerado e ficou 86 linhas em
+`food_composition_items` (source_code='tbca'), mas a revisão de código pós-Etapas
+6-8 encontrou que `pickBestResult()` (scraper `scripts/import-tbca-curated.mjs`)
+sistematicamente casava o alimento buscado com pratos *compostos* que só
+continham o ingrediente, em vez do alimento puro — **50 de 53 itens (94%)
+errados**, com exemplos graves ("azeite de oliva" → salada a 52 kcal/100g em vez
+de ~884 kcal reais; "maçã" → macadâmia crua). Confirmado que o scraper é
+genuíno (busca real no site do TBCA, não fabricado pela IA) — o problema é só a
+heurística de desambiguação. Como `ai/meal.ts` só usa esse dado como anotação
+informativa (`foodCompositionMatch`, não sobrescreve kcal/macros exibidos) e
+`generateDietPlan` nunca chegou a consumir a tabela, o impacto prático era baixo,
+mas os dados errados foram **apagados do banco** (`delete from
+food_composition_items where source_code = 'tbca'`) e `data/foods/tbca-core.json`
+removido — não faz sentido manter dado incorreto de nutrição em produção. Script
+`scripts/import-tbca-curated.mjs` continua no repo (não commitado) para reuso
+assim que `pickBestResult()` for corrigido (penalizar pratos compostos/preparados,
+priorizar match exato do nome do alimento puro) e a raspagem for refeita contra o
+site real.
+
+**Estado anterior (histórico):** `food_composition_sources` já tinha `tbca`;
+itens vazios até o import.
 
 **Escopo:**
 1. Obter o dataset oficial da TBCA/USP (formato público — geralmente planilha/CSV de
@@ -466,10 +513,14 @@ existentes no catálogo, não inventa livremente.
 
 ## Etapa 7 — Registro de treino por série (carga/reps) no bot
 
-Esta é a etapa mais estrutural das oito, mas a descoberta boa da investigação: **o
-modelo de dados, a API e a validação idempotente já existem** — foram construídos
-para o app mobile (`apps/mobile-student`) e nunca expostos pelo bot. Não é greenfield;
-é "construir um fluxo conversacional em cima de infraestrutura que já funciona".
+**Status: ✅ implementada e redeployada (2026-08-07), aguardando smoke
+`/treinando` no bot.** Decisão: bloquear sessão sem plano ativo; gravação **direta**
+em `workout_sessions`/`workout_sets` (a RPC mobile exige `auth_user_id` e nenhum
+aluno do Telegram tem). Comandos: `/treinando` + `menu:workout_session` (“Estou
+treinando”); `/treino` continua só mostrando o plano.
+
+Arquivos novos: `repos/workout-sessions.ts`, `flows/workout-session.ts`.
+Router/menu atualizados.
 
 ### 7.1 — O que já existe (não mexer, só reaproveitar)
 
@@ -598,18 +649,45 @@ mostra o resumo em vez de recomeçar do zero.
 
 ## Etapa 8 — Dieta por refeição (registro ligado ao plano)
 
-Ao contrário da Etapa 7, aqui **não existe infraestrutura pronta para reaproveitar**
-— hoje `meal_photos` (`db/migrations/0024_meal_photos.sql`) é uma tabela
+**Status: ✅ implementada no código e redeployada (2026-08-07).** Migration
+`0049_meal_logs.sql` aplicada; containers `server`/`worker` rebuildados. Smoke no
+Telegram ainda a cargo do dono do produto (`/refeicao`, lembrete opt-in, check-in).
+`/refeicao` / menu perguntam o slot do plano, permitem toque sem foto
+(conforme / outra coisa / não comi) ou foto opcional; lembrete proativo
+`meal_reminder` só com opt-in na anamnese; check-in sugere % a partir dos logs;
+relatório PDF ganha tabela por refeição. Planos novos/importados recebem
+`slot_key` via `ensureMealSlotKeys`.
+
+### Contexto (o que existia antes)
+
+Ao contrário da Etapa 7, aqui **não existia infraestrutura pronta para reaproveitar**
+— `meal_photos` (`db/migrations/0024_meal_photos.sql`) era uma tabela
 completamente solta: guarda a análise de uma foto (itens detectados, kcal/macros
 estimados em faixa) sem qualquer referência a *qual refeição do plano* ela
-representa. `plans.content.meals[]` (schema `aiDietMealSchema`) tem `name`
-("Café da manhã", "Almoço"...), `time` opcional, `items[]` — mas nenhuma delas tem
-um identificador estável; a única forma de referenciar uma refeição hoje é pelo
-índice dela dentro do array `meals`, e nem isso é usado em lugar nenhum. O check-in
+representava. `plans.content.meals[]` (schema `aiDietMealSchema`) tem `name`
+("Café da manhã", "Almoço"...), `time` opcional, `items[]` — mas nenhuma delas tinha
+um identificador estável. O check-in
 grava `diet_adherence_pct` como um único número 0-100 auto-reportado por dia — sem
 nenhuma ligação com o que foi de fato comido.
 
-### 8.1 — Decisão de modelo necessária antes de implementar
+### 8.1 — Decisões de produto (fechadas)
+
+1. Toque sem foto **e** foto opcional.
+2. Substituição (“comi outra coisa”) permitida.
+3. Lembrete de refeição **opt-in** (anamnese, default NÃO).
+
+### 8.2 — Schema (entregue)
+
+Ver `db/migrations/0049_meal_logs.sql`. `slot_key` em `meals[]` preenchido no
+sanitize/import.
+
+*(Spec detalhada original mantida abaixo como referência de desenho.)*
+
+### Spec original (referência)
+
+Ao contrário da Etapa 7, aqui **não existia infraestrutura pronta** —
+hoje `meal_photos` era solta sem ligação ao plano. O desenho abaixo foi o guia
+da implementação acima.
 
 Duas perguntas de produto que mudam o desenho técnico — recomendo decidir antes de
 eu escrever a migration:
@@ -940,12 +1018,12 @@ IA) exatamente como hoje, só com a origem mais visível.
 
 ## Etapa 11 — Unificação da série de peso + `/perfil` com peso atual e inicial
 
-**Status: ✅ implementada em 2026-08-07 (sem commit) — Fixes A, B e C; Fix D
-pendente de confirmação (ver item 8 em Riscos).** `showProfile` mostra peso atual
+**Status: ✅ implementada — Fixes A, B, C e D.** `showProfile` mostra peso atual
 (última medição) + inicial (primeira), anamnese só como fallback; `upsertCheckin`
 com `weightKg` garante medição na data (dedupe por dia); anamnese refeita grava
-medição via `recordWeightOnDay` (1 row para o onboarding). Verificado: typecheck
-0 erros, 265 testes pass.
+medição via `recordWeightOnDay`. **Fix D aplicado 2026-08-07:** `students.sex` do
+Henrique corrigido `female` → `male` (confirmado pelo dono); linhas de `anamneses`
+intocadas (histórico versionado).
 
 **Estado atual (validado contra o banco real):** o peso é escrito por **5 rotas em 3
 tabelas** que não se comunicam:
@@ -1008,42 +1086,47 @@ anamnese quando houver série de medidas.
 
 ---
 
-## Riscos e decisões pendentes (resumo, para revisão antes de começar)
+## UX pós-plan (2026-08-07) — menu, água, comandos Telegram, Coach
 
-1. **Etapa 2** — modelo de "retomar check-in incompleto": recomendo usar o estado de
-   conversa existente em vez de persistir passo a passo no banco. Confirmar que
-   está de acordo.
-2. **Etapa 3** — preciso rodar a investigação de dado sujo (peso) antes de decidir
-   se é só limpeza de dado de teste ou se vira uma regra de validação nova.
-3. **Etapa 7** — confirmar a decisão de "treino livre sem plano ativo" (permitir ou
-   bloquear) e a decisão de não estender o contrato para lote (fazer N chamadas
-   sequenciais em vez de uma operação em lote nova).
-4. **Etapa 8** — duas decisões de produto em aberto (8.1): exigir foto sempre ou
-   permitir toque simples; notificação proativa por horário de refeição é opt-in ou
-   opt-out por padrão. Preciso dessas respostas antes de escrever a migration
-   final, porque mudam o schema (campos de preferência de notificação) e o fluxo.
-5. **Licença do dataset TBCA** (Etapa 6) — confirmar que o formato/fonte que vamos
-   importar é de uso livre antes de colocar em produção.
-6. **Etapa 9** — confirmar o agrupamento de seções da anamnese editável (proposto:
-   Objetivo e rotina / Saúde / Alimentação / Meu compromisso) e se identidade
-   (nome/nascimento/sexo) merece mesmo um comando `/perfil` próprio ou fica de fora
-   do bot por enquanto (só editável fora do fluxo do aluno).
-7. **Etapa 10** — não consegui reproduzir a mensagem de "medidas insuficientes" a
-   partir do estado atual do banco; recomendo confirmar com um relatório novo antes
-   de investir mais tempo nisso. Confirmar também as faixas de risco do RCQ a citar
-   (fonte OMS) antes de publicar o número pro aluno.
-8. **Etapa 11 (Fix D)** — antes de alterar `students.sex` do Henrique, confirmar com
-   ele qual é o peso real (anamnese v2 103 vs 98,8 check-in vs 99 medição) e o sexo
-   correto; corrigir `students` mas manter `anamneses` intactas (histórico
-   versionado).
-9. **Etapa 5** — três decisões de escopo que tomei sozinho, valem uma checada:
-   (a) 66 exercícios curados em vez dos "150-200" do plano original — priorizei
-   qualidade sobre a contagem; (b) pulei a importação de vídeo do PDF do Leandro
-   Twin inteira (não tenho como baixar/parsear o PDF real) — todo `video_url` está
-   `null`; (c) coloquei a rota `GET /student/exercises` no namespace do aluno em
-   vez do painel de coach (`/api`), porque esse painel está inacessível em
-   produção — se o painel de coach voltar a funcionar no futuro, essa rota
-   provavelmente precisa de uma versão lá também.
+**Status: ✅ implementada e redeployada.** Pedidos do dono do produto após
+testar Etapas 6–8: loop da água, menu flat demais, `/treinando`/`/refeicao`
+invisíveis, Segunda opinião ≈ Coach.
+
+| Item | Entrega |
+|---|---|
+| **A — Água** | Após registrar: `+X · total de hoje` + botões de soma + **✅ Pronto** (`menu:cat:today`). Copy deixa de ser só “Quanto você quer adicionar?”. |
+| **C — Menu** | `mainMenu` = hub 4 botões; `categoryMenu` + `menu:cat:*` no router. `/menu` e `menu:main` abrem o hub. |
+| **D — Telegram `/`** | `registerTelegramCommands()` (`setMyCommands`) no boot junto com o webhook; 12 comandos curtos incl. `treinando`, `refeicao`, `coach`. |
+| **B — Coach** | `startCoach` / `continueCoach`: Revisar \| Propor ajuste → dieta/treino. `/segundaopiniao` e `/ajustar` são aliases; menu Plano tem um único **🧠 Coach**. |
+
+**Arquivos:** `flows/tracking.ts`, `flows/menu.ts`, `flows/router.ts`,
+`flows/strategy.ts`, `messaging/telegram.ts`, `index.ts`; docs
+`docs/comandos-aluno.md`, `docs/SETUP.md`, `docs/ESCOPO.md`.
+
+**Critério de aceite:** `/agua` → adicionar → Pronto sai do fluxo; `/menu`
+mostra 4 categorias com Estou treinando / Registrar refeição em Hoje; lista `/`
+do Telegram lista treino/refeição/coach; `/coach` distingue Revisar (não muda
+plano) de Propor ajuste (gera proposta).
+
+---
+
+## Riscos e decisões (estado atual)
+
+1. **Etapa 2** — ✅ retomada via estado de conversa (não persistência passo a passo).
+2. **Etapa 3** — ✅ investigação: barras "malucas" eram dado real de teste, não bug
+   de merge; gráfico unificado em produção.
+3. **Etapa 7** — ✅ **bloquear** sessão `/treinando` sem plano ativo; lote = N writes
+   sequenciais (sem `set_batch` no contrato).
+4. **Etapa 8** — ✅ toque simples sem foto **e** foto opcional; lembrete de
+   refeição **opt-in**.
+5. **Licença TBCA** (Etapa 6) — ⏳ confirmar citação/uso comercial se expandir seed.
+6. **Coach** — ✅ unificado em `/coach` (Revisar + Propor); aliases mantidos.
+7. **Etapa 9** — ✅ seções editáveis + identidade só via `/perfil`.
+8. **Etapa 10** — ✅ causa raiz era `typeof raw === 'number'` com numeric-as-string
+   do Postgres; RCQ/TMB/TDEE/IMC no relatório.
+9. **Etapa 11 (Fix D)** — ✅ aplicado (`sex=male` no Henrique).
+10. **Etapa 5** — ✅ escopo confirmado: 66 curados, sem vídeo, rota no namespace do
+   aluno; E2E + redeploy feitos.
 
 ---
 

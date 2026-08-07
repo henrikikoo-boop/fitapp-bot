@@ -459,6 +459,12 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
     buttons: YES_NO,
     parse: parseYesNo,
   },
+  {
+    id: 'wants_meal_reminder',
+    prompt: 'Quer lembretes no horário das refeições do seu plano? (você pode mudar depois)',
+    buttons: YES_NO,
+    parse: parseYesNo,
+  },
 ];
 
 /**
@@ -558,7 +564,7 @@ export function splitAnswers(answers: Record<string, AnswerValue>): {
   const STUDENT_FIELDS = new Set([
     'full_name', 'birth_date', 'sex', 'height_cm',
     // Bloco 5: preferências vivas do aluno, não fato pontual da anamnese.
-    'checkin_cadence', 'reminder_hour', 'communication_tone', 'wants_weight_reminder', 'wants_weekly_summary',
+    'checkin_cadence', 'reminder_hour', 'communication_tone', 'wants_weight_reminder', 'wants_weekly_summary', 'wants_meal_reminder',
   ]);
   const studentPatch: Record<string, AnswerValue> = {};
   const anamnesisColumns: Record<string, AnswerValue> = {};

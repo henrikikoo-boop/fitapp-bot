@@ -239,6 +239,15 @@ export function buildReportHtml(data: ReportData): string {
       ${statCard('Dia mais difícil', data.page4.hardestWeekday ?? '—')}
       ${statCard('Recuperações após falha', String(data.page4.recoveryCount))}
     </div>
+    ${data.page4.mealSlots?.length ? `<div class="stat-grid-title">Aderência por refeição</div>
+    <table class="table">
+      <thead><tr><th>Refeição</th><th>Dias registrados</th><th>Conforme o plano</th></tr></thead>
+      <tbody>${data.page4.mealSlots.map((s) => `<tr>
+        <td>${esc(s.mealName)}</td>
+        <td>${s.loggedDays}</td>
+        <td>${s.asPlannedPct === null ? '—' : `${s.asPlannedPct}%`}</td>
+      </tr>`).join('')}</tbody>
+    </table>` : ''}
     <div class="callout callout-warn">
       <div class="callout-title">Barreiras recorrentes</div>
       ${data.page4.recurringBarriers.length

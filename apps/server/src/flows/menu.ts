@@ -1,7 +1,11 @@
-import type { OutboundMessage } from '../messaging/types.js';
+import type { OutboundMessage, ReplyButton } from '../messaging/types.js';
 import { getLatestAnamnesis, type StudentContext } from '../repos/students.js';
 
 export const PRODUCT_DISPLAY_NAME = 'Cadia';
+
+export type MenuCategory = 'today' | 'plan' | 'progress' | 'account';
+
+const BACK_TO_HUB: ReplyButton = { label: '⬅️ Voltar', data: 'menu:main' };
 
 export function welcome(): OutboundMessage[] {
   return [
@@ -33,59 +37,111 @@ export async function hasCompletedAnamnesis(studentId: string): Promise<boolean>
   return Boolean(latest?.completed_at);
 }
 
-export function mainMenu(ctx: StudentContext): OutboundMessage {
-  const buttons = [
-    { label: '✅ Check-in', data: 'menu:checkin' },
-    { label: '⚖️ Peso', data: 'menu:weight' },
-    { label: '💧 Água', data: 'menu:water' },
-    { label: '📏 Medidas', data: 'menu:measures' },
-    { label: '🤖 Avaliação por foto', data: 'menu:assessment' },
-    { label: '🍽️ Refeição por foto', data: 'menu:meal' },
-    { label: '🧠 Segunda opinião', data: 'menu:opinion' },
-    { label: '🔄 Coach IA', data: 'menu:adjust' },
-    { label: '📥 Importar plano', data: 'menu:import' },
-    { label: '🥗 Minha dieta', data: 'menu:diet' },
-    { label: '🏋️ Meu treino', data: 'menu:workout' },
-    { label: '📊 Progresso', data: 'menu:progress' },
-    { label: '📄 Relatório PDF', data: 'menu:report' },
-    { label: '🗓️ Resumo semanal', data: 'menu:weeklysummary' },
-    { label: '💪 Hábitos', data: 'menu:habits' },
-  ];
-
+/** Hub principal — 4 categorias (Telegram + WhatsApp cabem bem). */
+export function mainMenu(_ctx: StudentContext): OutboundMessage {
   return {
-    text: `*${PRODUCT_DISPLAY_NAME}* — O que você quer fazer?\n\nEscolha uma opção:`,
+    text: `*${PRODUCT_DISPLAY_NAME}* — O que você quer fazer?`,
     parseMode: 'markdown',
-    buttons,
+    buttons: [
+      { label: '📅 Hoje', data: 'menu:cat:today' },
+      { label: '📋 Plano', data: 'menu:cat:plan' },
+      { label: '📈 Progresso', data: 'menu:cat:progress' },
+      { label: '👤 Conta', data: 'menu:cat:account' },
+    ],
   };
 }
 
-export function helpText(ctx: StudentContext): OutboundMessage {
+export function categoryMenu(category: MenuCategory): OutboundMessage {
+  switch (category) {
+    case 'today':
+      return {
+        text: '*Hoje* — registros do dia',
+        parseMode: 'markdown',
+        buttons: [
+          { label: '✅ Check-in', data: 'menu:checkin' },
+          { label: '⚖️ Peso', data: 'menu:weight' },
+          { label: '💧 Água', data: 'menu:water' },
+          { label: '🏋️ Estou treinando', data: 'menu:workout_session' },
+          { label: '🍽️ Registrar refeição', data: 'menu:meal' },
+          BACK_TO_HUB,
+        ],
+      };
+    case 'plan':
+      return {
+        text: '*Plano* — dieta, treino e Coach',
+        parseMode: 'markdown',
+        buttons: [
+          { label: '🥗 Minha dieta', data: 'menu:diet' },
+          { label: '🏋️ Meu treino', data: 'menu:workout' },
+          { label: '🧠 Coach', data: 'menu:coach' },
+          { label: '📥 Importar plano', data: 'menu:import' },
+          BACK_TO_HUB,
+        ],
+      };
+    case 'progress':
+      return {
+        text: '*Progresso* — evolução e relatórios',
+        parseMode: 'markdown',
+        buttons: [
+          { label: '📊 Progresso', data: 'menu:progress' },
+          { label: '💪 Hábitos', data: 'menu:habits' },
+          { label: '🗓️ Resumo semanal', data: 'menu:weeklysummary' },
+          { label: '📄 Relatório PDF', data: 'menu:report' },
+          { label: '🤖 Avaliação por foto', data: 'menu:assessment' },
+          { label: '📏 Medidas', data: 'menu:measures' },
+          BACK_TO_HUB,
+        ],
+      };
+    case 'account':
+      return {
+        text: '*Conta* — perfil e assinatura',
+        parseMode: 'markdown',
+        buttons: [
+          { label: '👤 Perfil', data: 'menu:profile' },
+          { label: '📋 Anamnese', data: 'menu:anamnesis' },
+          { label: '💳 Planos', data: 'menu:products' },
+          { label: '🧾 Assinatura', data: 'menu:subscription' },
+          { label: '❓ Ajuda', data: 'menu:help' },
+          BACK_TO_HUB,
+        ],
+      };
+  }
+}
+
+export function parseMenuCategory(raw: string): MenuCategory | null {
+  if (raw === 'today' || raw === 'plan' || raw === 'progress' || raw === 'account') return raw;
+  return null;
+}
+
+export function helpText(_ctx: StudentContext): OutboundMessage {
   const lines = [
     '*' + PRODUCT_DISPLAY_NAME + ' — comandos*',
-    '/menu — abre o menu',
+    '/menu — menu por categorias',
     '/checkin — check-in do dia',
     '/peso — registrar peso',
     '/agua — registrar água bebida hoje',
+    '/treinando — registrar séries do treino de hoje',
+    '/refeicao — registrar refeição (toque ou foto)',
     '/medidas — registrar medidas',
     '/avaliacao — avaliação corporal por foto',
-    '/refeicao — análise de refeição por foto',
-    '/segundaopiniao — segunda opinião sobre seu plano',
-    '/ajustar — Coach IA: nova proposta de dieta/treino ajustada aos seus registros',
-    '/importar — importar um plano que você já segue (texto, foto ou PDF)',
+    '/coach — revisar plano ou propor ajuste',
+    '/segundaopiniao — alias: abrir Coach em modo revisar',
+    '/ajustar — alias: abrir Coach em modo propor ajuste',
+    '/importar — importar um plano (texto, foto ou PDF)',
     '/dieta — ver sua dieta',
     '/treino — ver seu treino',
-    '/progresso — seu resumo de progresso',
-    '/relatorio — gerar relatório em PDF do seu progresso',
-    '/resumosemanal — resumo da sua semana',
-    '/habitos — sua sequência de check-in, treino e água',
-    '/anamnese — ver e editar sua anamnese',
-    '/perfil — ver seus dados cadastrais',
+    '/progresso — resumo de progresso',
+    '/relatorio — relatório em PDF',
+    '/resumosemanal — resumo da semana',
+    '/habitos — sequência de check-in, treino e água',
+    '/anamnese — ver e editar anamnese',
+    '/perfil — dados cadastrais',
     '/cancelar — sair de um fluxo',
     '/apagar — excluir seus dados',
+    '/planos — ver e assinar planos',
+    '/assinatura — faturas, cartão e cancelamento',
+    '/ajuda — esta lista',
   ];
-
-  lines.push('/planos — ver e assinar planos');
-  lines.push('/assinatura — faturas, cartão e cancelamento');
 
   return { text: lines.join('\n'), parseMode: 'markdown' };
 }

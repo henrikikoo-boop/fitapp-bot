@@ -9,7 +9,7 @@ import {
 import { BillingProviderDeniedError, withWhisperReservation } from '../billing/ai-gate.js';
 import { WhisperNotConfiguredError } from '../whisper/adapter.js';
 import { downloadMedia } from '../repos/media.js';
-import { welcome, mainMenu, helpText, hasCompletedAnamnesis } from './menu.js';
+import { welcome, mainMenu, categoryMenu, parseMenuCategory, helpText, hasCompletedAnamnesis } from './menu.js';
 import { startCommand, startAnamnesis, continueAnamnesis, startAnamnesisEdit, startAnamnesisEditSection, continueAnamnesisEdit } from './onboarding.js';
 import {
   showProfile, manageSubscription, showProducts, startCheckout, confirmDeletion, deleteMyData,
@@ -23,8 +23,9 @@ import {
 import {
   startPhotoAssessment, continuePhotoAssessment, startBodyGuideSetup, continueBodyGuideSetup,
 } from './photo-assessment.js';
-import { startMealPhoto, continueMealPhoto } from './meal-tracking.js';
+import { startMealLog, continueMealFlow } from './meal-tracking.js';
 import {
+  startCoach, continueCoach,
   startSecondOpinion, continueSecondOpinion, startAdjustment, continueAdjustment,
   showPlan, generateAiPlan, acceptAiPlan,
 } from './strategy.js';
@@ -34,6 +35,7 @@ import { handleMacroQuestion, isLikelyMacroQuestion } from './macro-advisor.js';
 import {
   confirmStrategyImportById, continueStrategyImport, rejectStrategyImportById, startStrategyImport,
 } from './strategy-import.js';
+import { continueWorkoutSession, startWorkoutLogging } from './workout-session.js';
 
 /**
  * Roteador do bot. Recebe uma mensagem já normalizada e devolve as respostas.
@@ -118,7 +120,7 @@ async function route(
       );
     }
     if (photoState && photoState.step.startsWith('meal.')) {
-      return continueMealPhoto(ctx, msg);
+      return continueMealFlow(ctx, msg, input);
     }
     if (photoState && photoState.step.startsWith('strategy_import.')) {
       return continueStrategyImport(ctx, msg, input, photoState.step.slice('strategy_import.'.length));
@@ -171,6 +173,12 @@ async function route(
 
     case lower === '/menu' || input === 'menu:main':
       return [mainMenu(ctx)];
+
+    case input.startsWith('menu:cat:'): {
+      const cat = parseMenuCategory(input.slice('menu:cat:'.length));
+      if (!cat) return [mainMenu(ctx)];
+      return [categoryMenu(cat)];
+    }
 
     case lower === '/anamnese' || input === 'menu:anamnesis':
       // Etapa 9: quem já completou a anamnese não re-pergunta identidade —
@@ -225,7 +233,13 @@ async function route(
       return startBodyGuideSetup(ctx, msg);
 
     case lower === '/refeicao' || input === 'menu:meal':
-      return startMealPhoto(ctx, msg);
+      return startMealLog(ctx, msg);
+
+    case input.startsWith('meal:'):
+      return continueMealFlow(ctx, msg, input);
+
+    case lower === '/coach' || input === 'menu:coach':
+      return startCoach(ctx, msg);
 
     case lower === '/segundaopiniao' || input === 'menu:opinion':
       return startSecondOpinion(ctx, msg);
@@ -247,6 +261,9 @@ async function route(
 
     case lower === '/treino' || input === 'menu:workout':
       return showPlan(ctx, 'workout');
+
+    case lower === '/treinando' || input === 'menu:workout_session':
+      return startWorkoutLogging(ctx, msg);
 
     case lower === '/progresso' || input === 'menu:progress':
       return showProgress(ctx);
@@ -388,7 +405,10 @@ async function continueFlow(
     return continuePhotoAssessment(ctx, msg, input, step.slice('photo.assess.'.length), draft);
   }
   if (step.startsWith('meal.')) {
-    return continueMealPhoto(ctx, msg);
+    return continueMealFlow(ctx, msg, input);
+  }
+  if (step.startsWith('coach.')) {
+    return continueCoach(ctx, msg, input, step.slice('coach.'.length), draft);
   }
   if (step.startsWith('opinion.')) {
     return continueSecondOpinion(ctx, msg, input, step.slice('opinion.'.length), draft);
@@ -398,6 +418,9 @@ async function continueFlow(
   }
   if (step.startsWith('strategy_import.')) {
     return continueStrategyImport(ctx, msg, input, step.slice('strategy_import.'.length));
+  }
+  if (step.startsWith('workout.')) {
+    return continueWorkoutSession(ctx, msg, input, step.slice('workout.'.length), draft);
   }
 
   await clearState(msg.channel, msg.externalId);

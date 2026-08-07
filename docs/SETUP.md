@@ -110,34 +110,33 @@ no primeiro acesso.
    ```bash
    openssl rand -hex 32
    ```
-4. Reinicie. O webhook se registra sozinho.
+4. Reinicie. O webhook e o **menu de comandos `/`** se registram sozinhos
+   (`setWebhook` + `setMyCommands` no boot — ver `messaging/telegram.ts`).
 
-Ainda no BotFather, vale configurar o menu de comandos (`/setcommands`):
+Lista registrada automaticamente (curta, para caber no app Telegram):
 
 ```
-menu - Abrir o menu
+menu - Menu por categorias
 checkin - Check-in do dia
 peso - Registrar peso
-medidas - Registrar medidas
-avaliacao - Avaliação corporal por foto
-refeicao - Análise de refeição por foto
-segundaopiniao - Segunda opinião de IA
-ajustar - Ajustar dieta ou treino com IA
-dieta - Ver minha dieta
-treino - Ver meu treino
-progresso - Meu progresso
-relatorio - Relatório em PDF
-habitos - Minhas sequências
-resumo - Resumo do progresso por IA
-anamnese - Refazer anamnese
-perfil - Meus dados cadastrais
-planos - Ver e assinar planos
-assinatura - Faturas, cartao e cancelamento
-convite - Entrar com código de um professor
-vincular - Vincular o chat ao perfil do profissional
-ajuda - Ajuda
-apagar - Excluir meus dados
+agua - Registrar água
+treinando - Registrar séries do treino
+refeicao - Registrar refeição
+dieta - Ver dieta
+treino - Ver treino
+progresso - Resumo de progresso
+coach - Coach: revisar ou ajustar plano
+perfil - Seus dados
+ajuda - Lista de comandos
 ```
+
+Os demais comandos (`/medidas`, `/anamnese`, `/relatorio`, aliases
+`/segundaopiniao` / `/ajustar`, etc.) continuam válidos se digitados; a lista
+completa está em [`comandos-aluno.md`](comandos-aluno.md) e no `/ajuda` do bot.
+
+> Se preferir manter o BotFather à mão: `/setcommands` com a lista acima. Após
+> cada deploy com `setMyCommands`, a API do Telegram sobrescreve o que estiver
+> no BotFather para o escopo padrão do bot.
 
 ### Vincular coaches e alunos
 
