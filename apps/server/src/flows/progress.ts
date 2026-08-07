@@ -3,15 +3,19 @@ import { AI_DISCLAIMER_SHORT } from '../domain/guardrails.js';
 import { formatProgress } from '../domain/format.js';
 import {
   computeWeightSummary, deriveMainProgress, summarizeAdherence, buildNextCycleSummary,
-  GOAL_LABELS, STRATEGY_SOURCE_LABELS, type MeasurementChange, type ReportData,
+  GOAL_LABELS, STRATEGY_SOURCE_LABELS, type MeasurementChange, type ReportData, type ReportIndicators,
 } from '../domain/report-data.js';
+import {
+  ageFromBirthDate, basalMetabolicRate, bodyMassIndex, bmiBand,
+  totalDailyEnergyExpenditure, waistHipRatio, waistHipRiskBand,
+} from '../domain/nutrition.js';
 import { buildReportHtml } from '../domain/report-html.js';
 import { renderHtmlToPdf } from '../lib/pdf-from-html.js';
 import { barrierLabel } from '../domain/barriers.js';
 import { weekStartFor } from '../domain/weekly-adherence.js';
 import { DomainError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
-import { db, unwrapMaybe, type Measurement } from '../lib/db.js';
+import { db, unwrapMaybe, type ActivityLevel, type Measurement } from '../lib/db.js';
 import type { OutboundMessage } from '../messaging/types.js';
 import { getLatestAnamnesis, type StudentContext } from '../repos/students.js';
 import {
@@ -90,6 +94,18 @@ export async function showReport(ctx: StudentContext): Promise<OutboundMessage[]
   const measurementsPaired = measurementPairs(measurements[0] ?? null);
   const notes = checkins.map((c) => c.notes).filter((n): n is string => Boolean(n));
   const weightSummary = { ...computeWeightSummary(weightSeries), weeklyRateKg: weeklyRate(weightSeries) };
+  // RCQ precisa da medição mais recente que TENHA cintura+quadril — não a
+  // mais recente de qualquer tipo. /peso grava em `measurements` só com
+  // peso (Etapa 11), então `measurements[0]` frequentemente não tem os dois.
+  const measurementWithWaistHip = measurements.find((m) => m.waist_cm !== null && m.hip_cm !== null) ?? null;
+  const indicators = computeReportIndicators({
+    student,
+    activityLevel: anamnesis?.activity_level,
+    currentWeightKg: weightSummary.currentKg,
+    latestMeasurement: measurementWithWaistHip
+      ? { waist_cm: measurementWithWaistHip.waist_cm, hip_cm: measurementWithWaistHip.hip_cm }
+      : null,
+  });
 
   const adherence = summarizeAdherence(adherenceEvents, weeklyMetrics);
   const mainProgress = deriveMainProgress({
@@ -121,22 +137,24 @@ export async function showReport(ctx: StudentContext): Promise<OutboundMessage[]
       daysRegistered: stats.checkinCount,
       mainProgress,
       mainBarrier: adherence.topBarrier ? barrierLabel(adherence.topBarrier) : null,
+      indicators,
     },
     page2: {
-      weightSeries,
+      points: bodyComposition,
       summary: weightSummary,
       dataQuality: buildDataQuality(weightSeries, periodDays, bodyFat.pct, stats.checkinCount),
+      bodyFatPct: bodyFat.pct,
+      bodyFatSource: bodyFat.source,
     },
-    page3: { points: bodyComposition, bodyFatPct: bodyFat.pct, bodyFatSource: bodyFat.source },
-    page4: { current: measurementsPaired, changes: measurementChangeSummary(measurements) },
-    page5: {
+    page3: { current: measurementsPaired, changes: measurementChangeSummary(measurements) },
+    page4: {
       ...adherence,
       weeks: weeklyMetrics.map((week) => ({
         weekLabel: formatShortDate(week.weekStart), adherencePct: week.adherencePct,
         daysRegistered: week.daysRegistered, recoveredAfterGap: week.recoveredAfterGap,
       })),
     },
-    page6: nextCycle,
+    page5: nextCycle,
     notes,
   };
 
@@ -206,37 +224,73 @@ function buildWeightSeries(
     .map(([date, weightKg]) => ({ date, label: formatShortDate(date), weightKg }));
 }
 
+/**
+ * Um ponto por registro de peso (Etapa 3, PLANO_MELHORIAS_UX_TRACKING.md) —
+ * antes só entrava aqui quem tinha dobra cutânea próxima, deixando a página
+ * de composição vazia pra quem só registra peso. Agora todo peso vira uma
+ * barra; quando há dobra em até 3 dias de distância, a barra ganha a pilha
+ * de composição, senão fica sólida (só o peso).
+ */
 function buildBodyComposition(
   skinfolds: { estimated_body_fat_pct: number | null; measured_at: string }[],
-  weightSeries: { date: string; weightKg: number }[],
-): { label: string; weightKg: number; fatMassKg: number; leanMassKg: number }[] {
+  weightSeries: { date: string; label: string; weightKg: number }[],
+): { label: string; weightKg: number; fatMassKg: number | null; leanMassKg: number | null }[] {
   const MAX_DISTANCE_DAYS = 3;
-  const out: { label: string; weightKg: number; fatMassKg: number; leanMassKg: number }[] = [];
-  const sorted = skinfolds
-    .filter((s) => s.estimated_body_fat_pct !== null)
-    .sort((a, b) => a.measured_at.localeCompare(b.measured_at));
-  for (const s of sorted) {
-    const date = s.measured_at.slice(0, 10);
-    let best: { date: string; weightKg: number } | null = null;
+  const validSkinfolds = skinfolds.filter((s) => s.estimated_body_fat_pct !== null);
+
+  return weightSeries.map((point) => {
+    let bestPct: number | null = null;
     let bestDist = Infinity;
-    for (const point of weightSeries) {
-      const dist = Math.abs(Math.round((Date.parse(point.date) - Date.parse(date)) / 86_400_000));
-      if (dist >= 0 && dist <= MAX_DISTANCE_DAYS && dist < bestDist) {
-        best = point;
+    for (const s of validSkinfolds) {
+      const sDate = s.measured_at.slice(0, 10);
+      const dist = Math.abs(Math.round((Date.parse(point.date) - Date.parse(sDate)) / 86_400_000));
+      if (dist <= MAX_DISTANCE_DAYS && dist < bestDist) {
         bestDist = dist;
+        bestPct = Number(s.estimated_body_fat_pct);
       }
     }
-    if (!best) continue;
-    const pct = Number(s.estimated_body_fat_pct) / 100;
-    const fatMassKg = round1(best.weightKg * pct);
-    out.push({
-      label: formatShortDate(date),
-      weightKg: best.weightKg,
-      fatMassKg,
-      leanMassKg: round1(best.weightKg - fatMassKg),
-    });
+    if (bestPct === null) {
+      return { label: point.label, weightKg: point.weightKg, fatMassKg: null, leanMassKg: null };
+    }
+    const fatMassKg = round1(point.weightKg * (bestPct / 100));
+    return { label: point.label, weightKg: point.weightKg, fatMassKg, leanMassKg: round1(point.weightKg - fatMassKg) };
+  });
+}
+
+/**
+ * Indicadores calculados (Etapa 10, PLANO_MELHORIAS_UX_TRACKING.md) — nunca
+ * pedidos à IA, sempre fórmula determinística a partir do que já está
+ * registrado. Cada indicador degrada pra null independentemente quando falta
+ * o dado que ele precisa, em vez de tudo-ou-nada.
+ */
+function computeReportIndicators(input: {
+  student: StudentContext['student'];
+  activityLevel: ActivityLevel | null | undefined;
+  currentWeightKg: number | null;
+  latestMeasurement: { waist_cm: number | null; hip_cm: number | null } | null;
+}): ReportIndicators {
+  const { student, activityLevel, currentWeightKg, latestMeasurement } = input;
+  const heightCm = student.height_cm;
+  const age = student.birth_date ? ageFromBirthDate(student.birth_date) : null;
+
+  const bmi = currentWeightKg !== null && heightCm ? bodyMassIndex(currentWeightKg, heightCm) : null;
+
+  let bmrKcal: number | null = null;
+  let tdeeKcal: number | null = null;
+  if (currentWeightKg !== null && heightCm && age !== null && student.sex && activityLevel) {
+    const energyInput = { weightKg: currentWeightKg, heightCm, ageYears: age, sex: student.sex, activityLevel };
+    bmrKcal = basalMetabolicRate(energyInput);
+    tdeeKcal = totalDailyEnergyExpenditure(energyInput);
   }
-  return out;
+
+  let whr: number | null = null;
+  let whrBand: string | null = null;
+  if (latestMeasurement?.waist_cm && latestMeasurement.hip_cm) {
+    whr = waistHipRatio(latestMeasurement.waist_cm, latestMeasurement.hip_cm);
+    whrBand = waistHipRiskBand(whr, student.sex);
+  }
+
+  return { bmi, bmiBand: bmi !== null ? bmiBand(bmi) : null, bmrKcal, tdeeKcal, whr, whrBand };
 }
 
 async function latestBodyFat(
@@ -267,6 +321,9 @@ async function latestBodyFat(
   return { pct: candidates[0]!.pct, source: candidates[0]!.source };
 }
 
+// Etapa 10 (PLANO_MELHORIAS_UX_TRACKING.md): esta lista tinha ficado
+// dessincronizada de MEASURE_SEQUENCE (flows/tracking.ts) — braço contraído e
+// antebraço são coletados no /medidas há tempo mas nunca apareciam aqui.
 const MEASUREMENT_LABELS: Record<string, string> = {
   weight_kg: 'Peso',
   waist_cm: 'Cintura',
@@ -274,6 +331,10 @@ const MEASUREMENT_LABELS: Record<string, string> = {
   chest_cm: 'Tórax',
   arm_left_relaxed_cm: 'Braço E. relaxado',
   arm_right_relaxed_cm: 'Braço D. relaxado',
+  arm_left_contracted_cm: 'Braço E. contraído',
+  arm_right_contracted_cm: 'Braço D. contraído',
+  forearm_left_cm: 'Antebraço E.',
+  forearm_right_cm: 'Antebraço D.',
   thigh_left_cm: 'Coxa E.',
   thigh_right_cm: 'Coxa D.',
   calf_left_cm: 'Panturrilha E.',
@@ -281,12 +342,26 @@ const MEASUREMENT_LABELS: Record<string, string> = {
   neck_cm: 'Pescoço',
 };
 
+/**
+ * Colunas NUMERIC do Postgres voltam como string via node-pg/drizzle (evita
+ * perda de precisão de float), não como number — `typeof raw === 'number'`
+ * nunca é verdadeiro pra elas. Essa era a causa real de "sem histórico
+ * suficiente para comparar medidas" aparecer mesmo com dado de sobra: as
+ * funções abaixo silenciosamente descartavam toda medida real (Etapa 10,
+ * achado ao verificar visualmente o relatório novo, não só lendo o código).
+ */
+function toFiniteNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 function measurementPairs(row: Measurement | null): { label: string; value: string }[] {
   if (!row) return [];
   const out: { label: string; value: string }[] = [];
   for (const [col, label] of Object.entries(MEASUREMENT_LABELS)) {
-    const raw = (row as unknown as Record<string, unknown>)[col];
-    if (typeof raw === 'number' && raw !== null) out.push({ label, value: `${raw} cm` });
+    const value = toFiniteNumber((row as unknown as Record<string, unknown>)[col]);
+    if (value !== null) out.push({ label, value: col === 'weight_kg' ? `${value} kg` : `${value} cm` });
   }
   return out;
 }
@@ -298,8 +373,8 @@ function measurementChangeSummary(rows: Measurement[]): MeasurementChange[] {
     if (col === 'weight_kg') continue; // peso entra no weightSummary
     const values: number[] = [];
     for (const row of rows) {
-      const raw = (row as unknown as Record<string, unknown>)[col];
-      if (typeof raw === 'number') values.push(raw);
+      const value = toFiniteNumber((row as unknown as Record<string, unknown>)[col]);
+      if (value !== null) values.push(value);
     }
     if (values.length < 2) continue;
     const current = values[0]!; // rows vêm desc — o primeiro é o mais recente

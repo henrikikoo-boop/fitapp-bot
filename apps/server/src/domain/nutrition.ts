@@ -121,3 +121,18 @@ export function bmiBand(bmi: number): string {
   if (bmi < 40) return 'obesidade grau II';
   return 'obesidade grau III';
 }
+
+/** Relação cintura-quadril — indicador de distribuição de gordura, cintura/quadril em cm. */
+export function waistHipRatio(waistCm: number, hipCm: number): number {
+  return Number((waistCm / hipCm).toFixed(2));
+}
+
+/**
+ * Faixa de risco cardiometabólico da OMS por RCQ (WHO, 2008 — Waist
+ * Circumference and Waist-Hip Ratio report). Contexto, não diagnóstico —
+ * mesma ressalva de `bmiBand`.
+ */
+export function waistHipRiskBand(ratio: number, sex: BiologicalSex | null): string {
+  const threshold = sex === 'female' ? 0.85 : 0.9; // 'other'/null usa o corte masculino (mais conservador)
+  return ratio > threshold ? 'risco cardiometabólico elevado' : 'risco cardiometabólico baixo';
+}

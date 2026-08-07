@@ -48,14 +48,14 @@ velocidade do bot, e a maioria dos itens baratos ataca exatamente latência perc
 |---|---|---|---|---|
 | 1 | Quick wins de velocidade percebida (loading states, menu some após clique, fix `AiUnavailableError`) | 0,5 dia | — | ✅ implementada |
 | 2 | Check-in: 1x/dia, retomar incompleto, água multi-registro, sono/humor | 1-1,5 dia | — | ✅ implementada |
-| 3 | Relatório: investigar gráfico de peso, unificar em composição corporal, "massa livre de gordura" | 1 dia | — | ⏳ aguardando |
+| 3 | Relatório: investigar gráfico de peso, unificar em composição corporal, "massa livre de gordura" | 1 dia | — | ✅ implementada |
 | 4 | Sugestão cruzada entre avaliações (fotos ↔ medidas ↔ dobras) | 0,5 dia | — | ✅ implementada |
 | 5 | Catálogo de exercícios | 11-14 dias | — (já é o `PLANO_CATALOGO_EXERCICIOS.md`, aprovado) | ⏳ aguardando |
 | 6 | Importação TBCA (biblioteca de alimentos) | 2-3 dias | — (schema já existe, é só o import) | ⏳ aguardando |
 | 7 | Registro de treino por série (carga/rep) no bot | 4-5 dias | Etapa 5 (nomes de exercício reais) | ⏳ aguardando |
 | 8 | Dieta por refeição (registro ligado ao plano) | 4-6 dias | Etapa 6 (macros corretos por item) recomendado, não bloqueante | ⏳ aguardando |
 | 9 | Anamnese: parar de re-perguntar identidade, editar só o que faz sentido | 1-1,5 dia | — | ✅ implementada |
-| 10 | Relatório: indicadores calculados faltando (TMB, TDEE, IMC, RCQ) + medidas sem separação completa | 1 dia | — | ⏳ aguardando |
+| 10 | Relatório: indicadores calculados faltando (TMB, TDEE, IMC, RCQ) + medidas sem separação completa | 1 dia | — | ✅ implementada |
 | 11 | Unificação da série de peso (5 rotas → `measurements`) + `/perfil` com peso atual e inicial | 0,5-1 dia | — | ✅ implementada (Fix D pendente) |
 
 Itens 1-4, 9, 10 e 11 não têm dependência entre si nem com 5-8 — podem começar
@@ -207,7 +207,20 @@ mostra sono e humor perguntados uma vez ao dia.
 
 ## Etapa 3 — Relatório: investigar gráfico de peso, unificar em composição corporal
 
-**Estado atual:** `flows/progress.ts:showReport` monta duas visualizações
+**Status: ✅ implementada e verificada visualmente (screenshot real, não só
+código) em 2026-08-07.** Investigação confirmada: as barras "malucas" eram
+mesmo dado real do dono da conta testando `/peso` repetidamente em minutos
+(103,0 kg → 99,0 kg → 91,0 kg no mesmo dia) — não um bug de merge. O gráfico
+novo (`weightCompositionChart`, SVG cru, sem lib) une peso total (barra com
+rótulo) + composição empilhada (quando há dobra em até 3 dias) + linha de
+tendência conectando os topos — a mesma oscilação real agora aparece
+legível, como um pico na curva, em vez de duas páginas desencontradas.
+"Massa magra" virou "Massa livre de gordura" na legenda. Relatório caiu de 6
+para 5 páginas (peso e composição fundidos numa só). Renderizei o relatório
+de verdade contra a conta real, tirei screenshot de cada página via
+Puppeteer e conferi visualmente — não só grep no HTML.
+
+**Estado atual (antes desta implementação):** `flows/progress.ts:showReport` monta duas visualizações
 separadas — `page2` (evolução de peso, `buildWeightSeries` mesclando
 `checkins.weight_kg` + `measurements.weight_kg` por data) e `page3` (composição
 corporal, pontos de `buildBodyComposition` casando dobras cutâneas com o peso mais
@@ -725,7 +738,34 @@ continua vendo o wizard completo sem mudança.
 
 ## Etapa 10 — Relatório: indicadores calculados faltando (TMB, TDEE, IMC, RCQ) + medidas incompletas
 
-**Estado atual, verificado contra o banco real do usuário de teste:**
+**Status: ✅ implementada e verificada com screenshot real em 2026-08-07 —
+e a causa raiz de verdade da "mensagem de medidas insuficientes" do bug
+original foi encontrada.** TMB (1.733 kcal/dia), TDEE (2.383 kcal/dia), IMC
+(32,3 — obesidade grau I) e RCQ (0,95 — risco cardiometabólico elevado)
+aparecem na página 1, calculados por fórmula a partir do peso/altura/idade/
+sexo/cintura/quadril já registrados — nunca perguntados à IA. RCQ usa a
+medição mais recente que **tenha** cintura+quadril, não literalmente a mais
+recente de qualquer tipo (senão ficaria quase sempre em branco, já que
+`/peso` agora também grava em `measurements`, só que sem esses campos —
+achado ao testar, não previsto no plano original).
+
+**A causa raiz real do bug de "medidas insuficientes":** não era falta de
+dado (a etapa 3 do plano original já suspeitava disso e não conseguiu
+reproduzir) — era um bug de tipo. Colunas `numeric` do Postgres voltam como
+**string** via node-pg/drizzle (`"104.00"`, não `104`), e
+`measurementPairs`/`measurementChangeSummary` (`flows/progress.ts`)
+checavam `typeof raw === 'number'`, que nunca é verdadeiro pra elas — as
+duas funções descartavam silenciosamente toda medida real, sempre, pra
+qualquer conta. Só notei isso ao tirar screenshot da página de medidas e ver
+a tabela vazia mesmo com dado de sobra no banco; grep no HTML não pega esse
+tipo de bug, só inspeção visual pegou. Corrigido com uma coerção explícita
+(`Number(raw)` + `Number.isFinite`) — a mesma correção também consertou um
+segundo bug menor (peso aparecia rotulado "cm" em vez de "kg" quando
+aparecia). Confirmado com screenshot: a página de medidas real agora mostra
+cintura, quadril, tórax, braços, coxa, panturrilha e pescoço, inicial vs.
+atual vs. diferença, tudo populado.
+
+**Estado atual (antes desta implementação), verificado contra o banco real do usuário de teste:**
 
 - `MEASUREMENT_LABELS` (`flows/progress.ts:269`, a lista que decide o que aparece
   na página de medidas do relatório) tem 11 entradas — mas **não inclui**

@@ -31,8 +31,18 @@ export interface MeasurementChange {
 export interface BodyCompositionPoint {
   label: string;
   weightKg: number;
-  fatMassKg: number;
-  leanMassKg: number;
+  /** null quando não há dobra cutânea recente o bastante pra estimar — o ponto ainda entra no gráfico, só sem a pilha de composição. */
+  fatMassKg: number | null;
+  leanMassKg: number | null;
+}
+
+export interface ReportIndicators {
+  bmi: number | null;
+  bmiBand: string | null;
+  bmrKcal: number | null;
+  tdeeKcal: number | null;
+  whr: number | null;
+  whrBand: string | null;
 }
 
 /** Página 2 — Evolução de peso: variação, mínima, máxima, média. */
@@ -76,30 +86,28 @@ export interface ReportData {
     daysRegistered: number;
     mainProgress: string | null;
     mainBarrier: string | null;
+    indicators: ReportIndicators;
   };
 
+  /** Composição corporal — peso e composição unificados num único gráfico (Etapa 3). */
   page2: {
-    weightSeries: { label: string; weightKg: number }[];
+    points: BodyCompositionPoint[];
     summary: WeightSummary;
     dataQuality: { coveragePct: number | null; confidence: 'low' | 'medium' | 'high'; warnings: string[] };
-  };
-
-  page3: {
-    points: BodyCompositionPoint[];
     bodyFatPct: number | null;
     bodyFatSource: string | null;
   };
 
-  page4: {
+  page3: {
     current: { label: string; value: string }[];
     changes: MeasurementChange[];
   };
 
-  page5: AdherenceSummary & {
+  page4: AdherenceSummary & {
     weeks: { weekLabel: string; adherencePct: number | null; daysRegistered: number; recoveredAfterGap: boolean }[];
   };
 
-  page6: NextCycleSummary;
+  page5: NextCycleSummary;
 
   notes: string[];
 }

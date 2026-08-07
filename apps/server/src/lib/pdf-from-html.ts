@@ -34,6 +34,9 @@ async function getBrowser(): Promise<Browser> {
 }
 
 export async function renderHtmlToPdf(html: string): Promise<Buffer> {
+  if (process.env.DEBUG_DUMP_REPORT_HTML) {
+    await import('node:fs').then((fs) => fs.writeFileSync('/tmp/last-report-debug.html', html));
+  }
   const browser = await getBrowser();
   const page = await browser.newPage();
   try {
