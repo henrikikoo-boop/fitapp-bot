@@ -1,11 +1,13 @@
 import { features } from '../config.js';
-import { db, unwrap, type ChannelKind } from '../lib/db.js';
+import { db, unwrap, type ChannelKind, type CheckinCadence, type CommunicationTone } from '../lib/db.js';
 import { logger } from '../lib/logger.js';
 import { telegramAdapter } from '../messaging/telegram.js';
 import { whatsappAdapter } from '../messaging/whatsapp.js';
 import { todayInTimezone } from '../repos/tracking.js';
 import { expireTrials } from '../billing/commercial.js';
 import { metrics } from '../observability/metrics.js';
+import { buildReminderMessage, shouldRemindToday } from '../domain/reminders.js';
+import { computeCurrentWeekSummary, formatWeeklySummary } from '../flows/weekly-summary.js';
 
 /**
  * Agendador simples, em processo.
@@ -17,7 +19,9 @@ import { metrics } from '../observability/metrics.js';
  */
 
 const TICK_MS = 60_000;
-const BATCH_SIZE = 50;
+// Sending is delegated to BullMQ; the scheduler only paginates Postgres and
+// can therefore claim a much larger batch without serializing provider calls.
+const BATCH_SIZE = 500;
 /** Job travado além disso é considerado órfão (processo morreu no meio). */
 const LOCK_TIMEOUT_MS = 5 * 60_000;
 
@@ -40,7 +44,6 @@ export function stopScheduler(): void {
 export async function enqueue(input: {
   jobType: string;
   studentId?: string | null;
-  coachId?: string | null;
   runAt: Date;
   payload?: Record<string, unknown>;
   idempotencyKey?: string;
@@ -48,7 +51,6 @@ export async function enqueue(input: {
   const row = {
     job_type: input.jobType,
     student_id: input.studentId ?? null,
-    coach_id: input.coachId ?? null,
     run_at: input.runAt.toISOString(),
     payload: input.payload ?? {},
     idempotency_key: input.idempotencyKey ?? null,
@@ -93,6 +95,52 @@ export async function scheduleNextCheckinReminder(
   await cancel;
 
   await enqueue({ jobType: 'checkin_reminder', studentId, runAt, idempotencyKey: `${studentId}:${runAt.toISOString().slice(0, 10)}` });
+}
+
+/**
+ * Agenda o primeiro resumo semanal para a data exata prometida no onboarding
+ * (`students.first_weekly_summary_at`) — depois disso a corrente se re-arma
+ * sozinha a cada 7 dias (`scheduleNextWeeklySummary`).
+ */
+export async function scheduleFirstWeeklySummary(
+  studentId: string,
+  timezone: string,
+  dateIso: string,
+  hourLocal: number,
+): Promise<void> {
+  // Meio-dia UTC do dia alvo só para achar o offset do fuso correto — evita
+  // ambiguidade bem na virada de horário de verão à meia-noite.
+  const offsetMs = timezoneOffsetMs(timezone, new Date(`${dateIso}T12:00:00Z`));
+  const localMidnight = new Date(`${dateIso}T00:00:00Z`);
+  localMidnight.setUTCHours(hourLocal, 0, 0, 0);
+  const runAt = new Date(localMidnight.getTime() - offsetMs);
+  await enqueue({ jobType: 'weekly_summary', studentId, runAt, idempotencyKey: `${studentId}:weekly:${dateIso}` });
+}
+
+/** Re-arma a corrente semanal 7 dias à frente, no fuso e horário do aluno. */
+export async function scheduleNextWeeklySummary(
+  studentId: string,
+  timezone: string,
+  hourLocal: number,
+  excludeJobId?: string,
+): Promise<void> {
+  const offsetMs = timezoneOffsetMs(timezone, new Date());
+  const local = new Date(Date.now() + offsetMs);
+  const target = new Date(local);
+  target.setUTCHours(hourLocal, 0, 0, 0);
+  target.setUTCDate(target.getUTCDate() + 7);
+  const runAt = new Date(target.getTime() - offsetMs);
+
+  let cancel = db
+    .from('scheduled_jobs')
+    .delete()
+    .eq('student_id', studentId)
+    .eq('job_type', 'weekly_summary')
+    .is('completed_at', null);
+  if (excludeJobId) cancel = cancel.neq('id', excludeJobId);
+  await cancel;
+
+  await enqueue({ jobType: 'weekly_summary', studentId, runAt, idempotencyKey: `${studentId}:weekly:${runAt.toISOString().slice(0, 10)}` });
 }
 
 /**
@@ -233,6 +281,9 @@ async function runJob(
     case 'checkin_reminder':
       if (studentId) await sendCheckinReminder(studentId, jobId);
       break;
+    case 'weekly_summary':
+      if (studentId) await sendWeeklySummary(studentId, jobId);
+      break;
     case 'custom_message':
       if (studentId) await sendToStudent(studentId, String(payload.text ?? ''));
       break;
@@ -241,39 +292,75 @@ async function runJob(
   }
 }
 
-/** Não lembra quem já fez o check-in de hoje — nada irrita mais que isso. */
+/**
+ * Não lembra quem já fez o check-in de hoje — nada irrita mais que isso.
+ * Lembrete adaptativo (domain/reminders.ts): respeita a cadência escolhida
+ * no onboarding, o tom de comunicação, e espaça o envio para quem já
+ * acumulou vários lembretes seguidos sem resposta.
+ */
 async function sendCheckinReminder(studentId: string, jobId: string): Promise<void> {
-  const student = unwrap<{ timezone: string; status: string }>(
-    await db.from('students').select('timezone, status').eq('id', studentId).single(),
+  const student = unwrap<{
+    timezone: string; status: string; checkin_cadence: CheckinCadence; reminder_hour: number;
+    communication_tone: CommunicationTone; consecutive_missed_checkins: number;
+  }>(
+    await db.from('students')
+      .select('timezone, status, checkin_cadence, reminder_hour, communication_tone, consecutive_missed_checkins')
+      .eq('id', studentId).single(),
   );
 
   // Aluno pausado ou que saiu não recebe lembrete, e a corrente para aqui.
   if (student.status !== 'active') return;
 
   const today = todayInTimezone(student.timezone);
-  const { data: existing } = await db
-    .from('checkins')
-    .select('id')
-    .eq('student_id', studentId)
-    .eq('reference_date', today)
-    .maybeSingle();
+  const yesterday = todayInTimezone(student.timezone, new Date(Date.now() - 86_400_000));
+  const [{ data: existingToday }, { data: existingYesterday }] = await Promise.all([
+    db.from('checkins').select('id').eq('student_id', studentId).eq('reference_date', today).maybeSingle(),
+    db.from('checkins').select('id').eq('student_id', studentId).eq('reference_date', yesterday).maybeSingle(),
+  ]);
 
-  if (!existing) {
-    await sendToStudent(
-      studentId,
-      'Oi! A Cadia passa para lembrar do check-in de hoje. Leva menos de um minuto. 🙂',
-      [{ label: '✅ Fazer check-in', data: 'menu:checkin' }],
-    );
+  // O resultado de ontem decide o contador de hoje: respondeu, zera; não
+  // respondeu, acumula — é o sinal que faz o backoff entrar em ação.
+  const consecutiveMissed = existingYesterday ? 0 : student.consecutive_missed_checkins + 1;
+  if (consecutiveMissed !== student.consecutive_missed_checkins) {
+    await db.from('students').update({ consecutive_missed_checkins: consecutiveMissed }).eq('id', studentId);
+  }
+
+  if (!existingToday && shouldRemindToday(student.checkin_cadence, localNow(student.timezone), consecutiveMissed)) {
+    const { text, buttons } = buildReminderMessage(student.communication_tone, consecutiveMissed);
+    await sendToStudent(studentId, text, buttons);
   }
 
   // Re-arma a corrente: quem não respondeu hoje continua sendo lembrado amanhã.
-  await scheduleNextCheckinReminder(studentId, student.timezone, 19, jobId);
+  await scheduleNextCheckinReminder(studentId, student.timezone, student.reminder_hour, jobId);
+}
+
+/** Mesma convenção de `nextLocalOccurrence`: um `Date` cujos campos UTC representam o horário local. */
+function localNow(timezone: string, now = new Date()): Date {
+  return new Date(now.getTime() + timezoneOffsetMs(timezone, now));
+}
+
+/** Resumo semanal proativo (Fase 5) — respeita a preferência do aluno e sempre re-arma para +7 dias. */
+async function sendWeeklySummary(studentId: string, jobId: string): Promise<void> {
+  const student = unwrap<{ timezone: string; status: string; wants_weekly_summary: boolean; reminder_hour: number }>(
+    await db.from('students').select('timezone, status, wants_weekly_summary, reminder_hour').eq('id', studentId).single(),
+  );
+
+  if (student.status === 'active' && student.wants_weekly_summary) {
+    const metrics = await computeCurrentWeekSummary({ id: studentId, timezone: student.timezone });
+    const message = formatWeeklySummary(metrics);
+    await sendToStudent(studentId, message.text, undefined, message.parseMode === 'markdown' ? 'markdown' : 'plain');
+  }
+
+  if (student.status === 'active') {
+    await scheduleNextWeeklySummary(studentId, student.timezone, student.reminder_hour, jobId);
+  }
 }
 
 async function sendToStudent(
   studentId: string,
   text: string,
   buttons?: { label: string; data: string }[],
+  parseMode: 'plain' | 'markdown' = 'plain',
 ): Promise<void> {
   if (!text.trim()) return;
 
@@ -291,7 +378,7 @@ async function sendToStudent(
 
     const adapter = channel.kind === 'telegram' ? telegramAdapter : whatsappAdapter;
     try {
-      await adapter.send(channel.external_id, { text, parseMode: 'plain', buttons });
+      await adapter.send(channel.external_id, { text, parseMode, buttons });
     } catch (err) {
       logger.warn({ err, studentId, kind: channel.kind }, 'falha ao enviar lembrete');
     }

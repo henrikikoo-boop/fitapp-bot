@@ -23,6 +23,34 @@ export type BlockReason =
   | 'extreme_bmi'
   | 'terms_not_accepted';
 
+/**
+ * Classificação formal do veredito (cadia-execution-plan.md, Sprint 12).
+ *
+ * `restricted`  — falta base para decidir (sem anamnese, anamnese incompleta
+ *                 ou termos não aceitos). Nem o rastreio deve presumir dados
+ *                 que ainda não existem.
+ * `tracking_only` — a base existe, mas um bloqueio de saúde impede geração
+ *                 automática (menor, gestação, TA, condição crônica,
+ *                 medicação, IMC extremo). Peso, medidas e check-in seguem
+ *                 liberados — só a prescrição automática para.
+ * `professional_recommended` — geração liberada, mas há ressalvas (`cautions`)
+ *                 que pedem atenção redobrada ou revisão profissional.
+ * `standard`    — geração liberada sem ressalvas.
+ */
+export type SafetyMode = 'standard' | 'tracking_only' | 'professional_recommended' | 'restricted';
+
+const ONBOARDING_GAP_BLOCKS: ReadonlySet<BlockReason> = new Set([
+  'no_anamnesis', 'incomplete_anamnesis', 'terms_not_accepted',
+]);
+
+/** Deriva o SafetyMode a partir de blocks/cautions já calculados — não reavalia nada. */
+export function deriveSafetyMode(verdict: { blocks: readonly BlockReason[]; cautions: readonly string[] }): SafetyMode {
+  if (verdict.blocks.some((block) => ONBOARDING_GAP_BLOCKS.has(block))) return 'restricted';
+  if (verdict.blocks.length > 0) return 'tracking_only';
+  if (verdict.cautions.length > 0) return 'professional_recommended';
+  return 'standard';
+}
+
 export interface GuardrailVerdict {
   /** true = a IA pode gerar. */
   allowed: boolean;
@@ -32,6 +60,8 @@ export interface GuardrailVerdict {
   cautions: string[];
   /** Texto pronto para o chat quando `allowed` é false. */
   message?: string;
+  /** Classificação formal de `blocks`/`cautions` — ver `SafetyMode`. */
+  safetyMode: SafetyMode;
 }
 
 const REFERRAL =
@@ -68,6 +98,7 @@ export function evaluateAiEligibility(
       message:
         'Antes de qualquer sugestão eu preciso da sua anamnese — é ela que torna o plano ' +
         'seguro e individual. Manda /anamnese que a gente faz em uns 3 minutos.',
+      safetyMode: deriveSafetyMode({ blocks, cautions }),
     };
   }
 
@@ -122,6 +153,7 @@ export function evaluateAiEligibility(
     blocks: unique,
     cautions,
     message: unique.length > 0 ? buildBlockMessage(unique) : undefined,
+    safetyMode: deriveSafetyMode({ blocks: unique, cautions }),
   };
 }
 

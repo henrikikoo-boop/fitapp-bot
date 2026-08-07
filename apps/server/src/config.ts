@@ -7,7 +7,6 @@ const VAULT_SECRET_MAP: Record<string, string> = {
   TELEGRAM_WEBHOOK_SECRET: "telegram_webhook_secret",
   OPENROUTER_API_KEY: "openrouter_api_key",
   STRIPE_SECRET_KEY: "stripe_secret_key",
-  WHISPER_API_TOKEN: "whisper_api_token",
   STRIPE_WEBHOOK_SECRET: "stripe_webhook_secret",
   WHATSAPP_PHONE_NUMBER_ID: "whatsapp_phone_number_id",
   WHATSAPP_ACCESS_TOKEN: "whatsapp_access_token",
@@ -45,6 +44,7 @@ const schema = z.object({
   PUBLIC_URL: z.string().url(),
   SUPABASE_URL: z.string().url(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(20),
+  DATABASE_URL: z.preprocess((value) => value === '' ? undefined : value, z.string().url().optional()),
   TELEGRAM_BOT_TOKEN: z.string().min(20).optional(),
   TELEGRAM_WEBHOOK_SECRET: z.string().min(16).optional(),
   TELEGRAM_API_BASE: z.string().url().default("https://api.telegram.org"),
@@ -53,38 +53,56 @@ const schema = z.object({
   WHATSAPP_VERIFY_TOKEN: z.string().optional(),
   WHATSAPP_APP_SECRET: z.string().optional(),
   WHATSAPP_PROVIDER: z.enum(['auto', 'official', 'evolution']).default('auto'),
+  // Fallback silencioso entre Cloud API oficial e Evolution API troca de
+  // identidade/número de origem em tempo real — sem isso, a mensagem apenas
+  // falha (e é retentada pela fila no mesmo provider) em vez de sair de um
+  // número diferente sem o usuário/consentimento saber. Default seguro: off.
+  WHATSAPP_FALLBACK_ALLOWED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   EVOLUTION_API_URL: z.string().url().optional(),
   EVOLUTION_API_KEY: z.string().optional(),
   EVOLUTION_INSTANCE: z.string().optional(),
   EVOLUTION_WEBHOOK_SECRET: z.string().optional(),
   OPENROUTER_API_KEY: z.string().optional(),
   OPENROUTER_BASE_URL: z.string().url().default("https://openrouter.ai/api/v1"),
-  AI_MODEL: z.string().default("tencent/hy3-preview"),
-  AI_FALLBACK_MODEL: z.string().default("deepseek/deepseek-v4-pro"),
-  // Modelo de visão para avaliação corporal por foto. Precisa aceitar image_url:
-  // gpt-4o-mini por foto ≈ R$0,01 (ver anexo de custos em docs/newfeatures.md).
-  AI_PHOTO_MODEL: z.string().default("openai/gpt-4o-mini"),
-  // Roteamento de provider do modelo primário (ex.: "openai/flex"). Vazio
+  // Tier econômico padrão para texto (cache.md): barato, roteado sempre pelo
+  // provider deepseek para aproveitar prompt caching. Ver AI_MODEL_PROVIDER_ONLY.
+  AI_MODEL: z.string().default("deepseek/deepseek-v4-flash"),
+  // Fallback textual quando o primário falha ou está indisponível.
+  AI_FALLBACK_MODEL: z.string().default("tencent/hy3-preview"),
+  // Modelo de visão para foto de refeição e avaliação corporal — tier de
+  // qualidade econômica do cache.md. Precisa aceitar image_url.
+  AI_PHOTO_MODEL: z.string().default("openai/gpt-5.6-luna"),
+  // Soft-cap de fotos do Plus (cadia-execution-plan.md §3.2/§3.7): acima do
+  // gatilho, a foto de refeição continua sendo analisada, só que com este
+  // modelo mais barato em vez do AI_PHOTO_MODEL de qualidade.
+  AI_PHOTO_MODEL_ECONOMY: z.string().default("openai/gpt-4o-mini"),
+  // Roteamento de provider do modelo primário (texto), ex.: "deepseek". Vazio
   // (default) mantém o roteamento balanceado do OpenRouter.
   AI_MODEL_PROVIDER_ONLY: z.string().default(""),
-  // Quando AI_MODEL_PROVIDER_ONLY está definido, impede o OpenRouter de cair
-  // para outros providers/endpoints do mesmo modelo.
+  // Roteamento de provider do AI_PHOTO_MODEL, ex.: "openai/flex". Mesma
+  // semântica de AI_MODEL_PROVIDER_ONLY, mas para a chamada de visão.
+  AI_PHOTO_MODEL_PROVIDER_ONLY: z.string().default(""),
+  // Quando *_PROVIDER_ONLY está definido, impede o OpenRouter de cair para
+  // outros providers/endpoints do mesmo modelo. Vale para os dois acima.
   AI_MODEL_ALLOW_FALLBACKS: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   AI_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(60000),
   AI_MAX_TOKENS: z.coerce.number().int().positive().max(12000).default(4000),
-  WHISPER_API_ENDPOINT: z.string().url().optional(),
-  WHISPER_MODEL: z.string().optional(),
-  WHISPER_API_TOKEN: z.string().optional(),
+  // Transcrição de voz usa o modelo openai/whisper-1 da OpenAI via OpenRouter,
+  // com a mesma OPENROUTER_API_KEY da IA — sem infraestrutura local.
+  WHISPER_MODEL: z.string().default("openai/whisper-1"),
   WHISPER_TIMEOUT_MS: z.coerce.number().int().positive().default(60000),
   WHISPER_MAX_DURATION_SECONDS: z.coerce.number().int().positive().default(900),
   WHISPER_MAX_BYTES: z.coerce.number().int().positive().default(10 * 1024 * 1024),
   WHISPER_ALLOWED_MIME_TYPES: z.string().default('audio/ogg,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/webm'),
 
-  // Optional queue transport. It is deliberately opt-in: an absent URL keeps
-  // the legacy in-process scheduler as the only active job mechanism.
+  // Redis is optional for local development, but mandatory in production: the
+  // webhook receiver must never silently fall back to inline message work.
   REDIS_URL: z.preprocess((value) => value === '' ? undefined : value, z.string().url().optional()),
   REDIS_QUEUE_NAME: z.string().min(1).default('fitapp'),
   BULLMQ_ENABLED: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  QUEUE_INBOUND_CONCURRENCY: z.coerce.number().int().positive().max(100).default(10),
+  QUEUE_OUTBOUND_CONCURRENCY: z.coerce.number().int().positive().max(100).default(10),
+  CONVERSATION_LOCK_TTL_MS: z.coerce.number().int().min(5_000).max(60_000).default(10_000),
 
   // Operational kill switches fail closed for the affected capability and do
   // not require a provider credential. They are deliberately server-only.
@@ -102,6 +120,25 @@ const schema = z.object({
   STRIPE_PORTAL_RETURN_URL: z.string().url().optional(),
   STRIPE_CONNECT_APPLICATION_FEE_PERCENT: z.coerce.number().min(0).max(100).default(10),
   WEB_APP_URL: z.string().url().optional(),
+  // externalIds (separados por vírgula) autorizados a configurar as fotos-guia
+  // de pose da avaliação corporal (/guia). Vazio = comando indisponível.
+  BODY_GUIDE_ADMIN_IDS: z.string().default(''),
+}).superRefine((value, context) => {
+  if (value.NODE_ENV === 'production') {
+    if (!value.BULLMQ_ENABLED) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['BULLMQ_ENABLED'], message: 'must be true in production' });
+    }
+    if (!value.REDIS_URL) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['REDIS_URL'], message: 'is required in production' });
+    }
+    // repos/students.ts, tracking.ts, conversation.ts e plans.ts (Sprint 5 do
+    // plano de execução) usam só Drizzle/pg — sem fallback supabase-js. Sem
+    // DATABASE_URL o bot cai na primeira mensagem, não no boot; melhor falhar
+    // aqui.
+    if (!value.DATABASE_URL) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['DATABASE_URL'], message: 'is required in production' });
+    }
+  }
 });
 
 export function validateConfig() {

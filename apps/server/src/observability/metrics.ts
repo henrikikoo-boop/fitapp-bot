@@ -27,6 +27,7 @@ function escapeLabel(value: string): string {
 export class MetricsRegistry {
   private readonly counters = new Map<string, MetricValue>();
   private readonly histograms = new Map<string, MetricValue>();
+  private readonly gauges = new Map<string, number>();
 
   increment(name: string, labels: MetricLabels = {}, value = 1): void {
     const key = `${name}|${labelsKey(labels)}`;
@@ -43,9 +44,19 @@ export class MetricsRegistry {
     this.histograms.set(key, current);
   }
 
-  snapshot(): { counters: Record<string, number>; histograms: Record<string, { sum: number; count: number }> } {
+  setGauge(name: string, value: number, labels: MetricLabels = {}): void {
+    this.gauges.set(`${name}|${labelsKey(labels)}`, value);
+  }
+
+  addGauge(name: string, delta: number, labels: MetricLabels = {}): void {
+    const key = `${name}|${labelsKey(labels)}`;
+    this.gauges.set(key, (this.gauges.get(key) ?? 0) + delta);
+  }
+
+  snapshot(): { counters: Record<string, number>; gauges: Record<string, number>; histograms: Record<string, { sum: number; count: number }> } {
     return {
       counters: Object.fromEntries([...this.counters].map(([key, value]) => [key, value.value])),
+      gauges: Object.fromEntries(this.gauges),
       histograms: Object.fromEntries([...this.histograms].map(([key, value]) => [key, { sum: value.sum, count: value.count }])),
     };
   }
@@ -61,11 +72,16 @@ export class MetricsRegistry {
       lines.push(`${name}_count${formatLabels(encodedLabels)} ${metric.count}`);
       lines.push(`${name}_sum${formatLabels(encodedLabels)} ${metric.sum}`);
     }
+    for (const [key, value] of this.gauges) {
+      const [name, encodedLabels] = key.split('|');
+      lines.push(`${name}${formatLabels(encodedLabels)} ${value}`);
+    }
     return `${lines.join('\n')}\n`;
   }
 
   reset(): void {
     this.counters.clear();
+    this.gauges.clear();
     this.histograms.clear();
   }
 }

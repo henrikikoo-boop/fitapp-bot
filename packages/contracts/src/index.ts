@@ -419,6 +419,30 @@ export const aiWorkoutOutputSchema = z.object({
 export type AiWorkoutOutput = z.infer<typeof aiWorkoutOutputSchema>;
 
 /**
+ * Importação de estratégia existente (cadia-refactor.md §6) — texto colado,
+ * PDF ou imagem de um plano que o aluno já segue. Reaproveita
+ * aiDietMealSchema para as refeições (mesmo formato de um plano gerado pela
+ * IA), e acrescenta os campos que só fazem sentido num plano importado:
+ * suplementação é registrada, nunca prescrita ou validada pela Cadia.
+ */
+export const aiStrategyImportSchema = z.object({
+  title: z.string().trim().min(1).max(120).default('Plano importado'),
+  meals: z.array(aiDietMealSchema).max(10).default([]),
+  target_kcal: z.number().int().min(0).max(10000).nullable().default(null),
+  target_protein_g: z.number().min(0).max(1000).nullable().default(null),
+  target_carbs_g: z.number().min(0).max(2000).nullable().default(null),
+  target_fat_g: z.number().min(0).max(1000).nullable().default(null),
+  water_liters: z.number().min(0).max(20).nullable().default(null),
+  supplements: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
+  professional_name: z.string().trim().min(1).max(200).nullable().default(null),
+  valid_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
+  notes: z.string().max(4000).optional(),
+  extraction_confidence: z.enum(['low', 'medium', 'high']).default('medium'),
+  extraction_notes: z.array(z.string().trim().min(1).max(300)).max(10).default([]),
+});
+export type AiStrategyImport = z.infer<typeof aiStrategyImportSchema>;
+
+/**
  * Avaliação corporal por foto (IA com visão). Por contrato, o modelo NUNCA
  * trata isso como medição clínica: o percentual é estimativa visual e pode ser
  * `null` quando as fotos não permitirem estimar com o mínimo de confiança.
@@ -453,6 +477,15 @@ export const aiMealPhotoSchema = z.object({
   estimated_carbs_g_hi: z.number().min(0).max(1000),
   estimated_fat_g_lo: z.number().min(0).max(500),
   estimated_fat_g_hi: z.number().min(0).max(500),
+  // Estimativa pontual (não faixa): micronutrientes têm incerteza maior e
+  // menor valor acionável imediato que macros — servem de sinal, não de meta.
+  estimated_micronutrients: z.object({
+    fiber_g: z.number().min(0).max(200).optional(),
+    sodium_mg: z.number().min(0).max(20000).optional(),
+    iron_mg: z.number().min(0).max(100).optional(),
+    calcium_mg: z.number().min(0).max(5000).optional(),
+    vitamin_c_mg: z.number().min(0).max(5000).optional(),
+  }).default({}),
   uncertainty_reasons: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
   moderation_flags: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
   needs_clarification: z.boolean().default(false),

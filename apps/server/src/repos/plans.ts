@@ -1,26 +1,24 @@
-import {
-  db, unwrap, unwrapMaybe,
-  type AuthorKind, type Plan, type PlanContent, type PlanKind,
-} from '../lib/db.js';
+import { type AuthorKind, type Plan, type PlanContent, type PlanKind } from '../lib/db.js';
 import { DomainError } from '../lib/errors.js';
 import { buildReviewDiff, recordAiEvent } from './ai-audit.js';
+import { recordDomainEvent } from './domain-events.js';
+import { logger } from '../lib/logger.js';
+import { sql } from 'drizzle-orm';
+import { getDrizzleConnection } from '../db/drizzle/client.js';
 
 export async function getActivePlan(studentId: string, kind: PlanKind): Promise<Plan | null> {
-  return unwrapMaybe<Plan>(
-    await db
-      .from('plans')
-      .select('*')
-      .eq('student_id', studentId)
-      .eq('kind', kind)
-      .eq('status', 'active')
-      .maybeSingle(),
-  );
+  const result = await getDrizzleConnection().db.execute(sql`
+    select * from plans where student_id = ${studentId} and kind = ${kind} and status = 'active'
+    limit 1
+  `);
+  return (result.rows[0] as unknown as Plan | undefined) ?? null;
 }
 
 export async function listPlans(studentId: string, kind?: PlanKind): Promise<Plan[]> {
-  let q = db.from('plans').select('*').eq('student_id', studentId);
-  if (kind) q = q.eq('kind', kind);
-  return unwrap<Plan[]>(await q.order('created_at', { ascending: false }));
+  const result = kind
+    ? await getDrizzleConnection().db.execute(sql`select * from plans where student_id = ${studentId} and kind = ${kind} order by created_at desc`)
+    : await getDrizzleConnection().db.execute(sql`select * from plans where student_id = ${studentId} order by created_at desc`);
+  return result.rows as unknown as Plan[];
 }
 
 export interface CreatePlanInput {
@@ -29,7 +27,7 @@ export interface CreatePlanInput {
   title: string;
   content: PlanContent;
   createdBy: AuthorKind;
-  createdByCoachId?: string | null;
+  source?: Plan['source'];
   aiGenerationId?: string | null;
   aiOriginalContent?: PlanContent | null;
   targetKcal?: number | null;
@@ -41,41 +39,30 @@ export interface CreatePlanInput {
 
 export async function createPlan(input: CreatePlanInput): Promise<Plan> {
   const nextVersion = await nextPlanVersion(input.studentId, input.kind);
-  return unwrap<Plan>(
-    await db
-      .from('plans')
-      .insert({
-        student_id: input.studentId,
-        kind: input.kind,
-        status: input.status ?? 'draft',
-        version: nextVersion,
-        title: input.title,
-        content: input.content,
-        target_kcal: input.targetKcal ?? null,
-        target_protein_g: input.targetProteinG ?? null,
-        target_carbs_g: input.targetCarbsG ?? null,
-        target_fat_g: input.targetFatG ?? null,
-        created_by: input.createdBy,
-        created_by_coach_id: input.createdByCoachId ?? null,
-        ai_generation_id: input.aiGenerationId ?? null,
-        ai_original_content: input.aiOriginalContent ?? null,
-      })
-      .select('*')
-      .single(),
-  );
+  const source = input.source
+    ?? (input.createdBy === 'ai' ? 'cadia_assisted' : input.createdBy === 'coach' ? 'imported_professional' : 'user_defined');
+  const result = await getDrizzleConnection().db.execute(sql`
+    insert into plans (
+      student_id, kind, status, version, title, content, target_kcal, target_protein_g,
+      target_carbs_g, target_fat_g, created_by, source, ai_generation_id, ai_original_content
+    ) values (
+      ${input.studentId}, ${input.kind}, ${input.status ?? 'draft'}, ${nextVersion}, ${input.title},
+      ${JSON.stringify(input.content)}::jsonb, ${input.targetKcal ?? null}, ${input.targetProteinG ?? null},
+      ${input.targetCarbsG ?? null}, ${input.targetFatG ?? null}, ${input.createdBy}, ${source},
+      ${input.aiGenerationId ?? null},
+      ${input.aiOriginalContent === undefined ? null : JSON.stringify(input.aiOriginalContent)}::jsonb
+    )
+    returning *
+  `);
+  return result.rows[0] as unknown as Plan;
 }
 
 async function nextPlanVersion(studentId: string, kind: PlanKind): Promise<number> {
-  const row = unwrapMaybe<{ version: number }>(
-    await db
-      .from('plans')
-      .select('version')
-      .eq('student_id', studentId)
-      .eq('kind', kind)
-      .order('version', { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-  );
+  const result = await getDrizzleConnection().db.execute(sql`
+    select version from plans where student_id = ${studentId} and kind = ${kind}
+    order by version desc limit 1
+  `);
+  const row = result.rows[0] as unknown as { version: number } | undefined;
   return (row?.version ?? 0) + 1;
 }
 
@@ -87,36 +74,38 @@ async function nextPlanVersion(studentId: string, kind: PlanKind): Promise<numbe
  * falhar, o pior caso é o aluno ficar sem plano ativo — não com dois planos
  * conflitantes, que seria o erro perigoso.
  */
-export async function activatePlan(
-  planId: string,
-  approvedByCoachId: string | null,
-): Promise<Plan> {
-  const plan = unwrap<Plan>(await db.from('plans').select('*').eq('id', planId).single());
+export async function activatePlan(planId: string): Promise<Plan> {
+  const { db: drizzleDb } = getDrizzleConnection();
+
+  const current = await drizzleDb.execute(sql`select * from plans where id = ${planId} limit 1`);
+  const plan = current.rows[0] as unknown as Plan | undefined;
+  if (!plan) throw new DomainError('Plano não encontrado.');
 
   if (plan.created_by === 'ai' && !plan.ai_generation_id) {
     throw new DomainError('Plano de IA sem registro de geração não pode ser ativado.');
   }
 
-  await db
-    .from('plans')
-    .update({ status: 'archived' })
-    .eq('student_id', plan.student_id)
-    .eq('kind', plan.kind)
-    .eq('status', 'active');
+  await drizzleDb.execute(sql`
+    update plans set status = 'archived'
+    where student_id = ${plan.student_id} and kind = ${plan.kind} and status = 'active'
+  `);
 
-  return unwrap<Plan>(
-    await db
-      .from('plans')
-      .update({
-        status: 'active',
-        approved_by_coach_id: approvedByCoachId,
-        approved_at: new Date().toISOString(),
-        starts_on: new Date().toISOString().slice(0, 10),
-      })
-      .eq('id', planId)
-      .select('*')
-      .single(),
-  );
+  const result = await drizzleDb.execute(sql`
+    update plans set status = 'active', starts_on = ${new Date().toISOString().slice(0, 10)}
+    where id = ${planId}
+    returning *
+  `);
+  const activated = result.rows[0] as unknown as Plan;
+
+  void recordDomainEvent({
+    eventType: 'strategy.activated',
+    aggregateType: 'plan',
+    aggregateId: activated.id,
+    studentId: activated.student_id,
+    data: { kind: activated.kind, source: activated.source, createdBy: activated.created_by },
+  }).catch((err) => logger.warn({ err, planId: activated.id }, 'não consegui registrar strategy.activated'));
+
+  return activated;
 }
 
 export async function updatePlanContent(
@@ -124,20 +113,33 @@ export async function updatePlanContent(
   content: PlanContent,
   title?: string,
 ): Promise<Plan> {
-  const current = unwrap<Plan>(await db.from('plans').select('*').eq('id', planId).single());
+  const { db: drizzleDb } = getDrizzleConnection();
+  const currentResult = await drizzleDb.execute(sql`select * from plans where id = ${planId} limit 1`);
+  const current = currentResult.rows[0] as unknown as Plan | undefined;
+  if (!current) throw new DomainError('Plano não encontrado.');
   if (current.status === 'active') throw new DomainError('Planos publicados não podem ser editados; crie uma nova versão.');
-  const patch: Record<string, unknown> = { content };
-  if (title) patch.title = title;
-  if (current.ai_generation_id) patch.review_diff = buildReviewDiff(current.ai_original_content ?? current.content, content);
-  const updated = unwrap<Plan>(
-    await db.from('plans').update(patch).eq('id', planId).select('*').single(),
-  );
+
+  const diff = current.ai_generation_id
+    ? buildReviewDiff(current.ai_original_content ?? current.content, content)
+    : null;
+
+  const result = title !== undefined
+    ? await drizzleDb.execute(sql`
+        update plans set content = ${JSON.stringify(content)}::jsonb, title = ${title}
+        where id = ${planId} returning *
+      `)
+    : await drizzleDb.execute(sql`
+        update plans set content = ${JSON.stringify(content)}::jsonb
+        where id = ${planId} returning *
+      `);
+  const updated = result.rows[0] as unknown as Plan;
+
   if (current.ai_generation_id) {
-    await recordAiEvent({ generationId: current.ai_generation_id, planId, actorKind: 'coach', eventType: 'edited', metadata: { changed: Boolean((patch.review_diff as { changed?: boolean } | undefined)?.changed) } });
+    await recordAiEvent({ generationId: current.ai_generation_id, planId, actorKind: 'coach', eventType: 'edited', metadata: { changed: Boolean(diff?.changed) } });
   }
   return updated;
 }
 
 export async function archivePlan(planId: string): Promise<void> {
-  unwrap(await db.from('plans').update({ status: 'archived' }).eq('id', planId).select('id').single());
+  await getDrizzleConnection().db.execute(sql`update plans set status = 'archived' where id = ${planId}`);
 }

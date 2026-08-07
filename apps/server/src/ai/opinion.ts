@@ -47,7 +47,6 @@ export interface SecondOpinionResult {
 async function recordSecondOpinion(input: {
   studentId: string;
   generationId: string;
-  coachId: string | null;
   planId: string | null;
   kind: 'diet' | 'workout';
   opinion: SanitizedSecondOpinion;
@@ -57,7 +56,6 @@ async function recordSecondOpinion(input: {
     await db.from('second_opinions').insert({
       student_id: input.studentId,
       ai_generation_id: input.generationId,
-      coach_id: input.coachId,
       plan_id: input.planId,
       kind: input.kind,
       overall_assessment: input.opinion.overall,
@@ -161,7 +159,6 @@ export async function generateSecondOpinion(input: {
 
   const generationId = await logGeneration({
     studentId: student.id,
-    coachId: input.coachId ?? null,
     purpose: 'second_opinion',
     systemPrompt: SECOND_OPINION_SYSTEM_PROMPT,
     userPrompt,
@@ -175,7 +172,6 @@ export async function generateSecondOpinion(input: {
   await recordSecondOpinion({
     studentId: student.id,
     generationId,
-    coachId: input.coachId ?? null,
     planId: plan.id,
     kind: input.kind,
     opinion,

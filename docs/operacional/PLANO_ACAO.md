@@ -1,8 +1,20 @@
 # Plano de Ação — Resolver os problemas do `status.md`
 
-**Data:** 2026-08-04 · **Objetivo:** colocar o produto no ar (bots + Stripe), configurar WhatsApp via Evolution API, testar os apps via Expo Go e corrigir as discrepâncias documentadas em `status.md`.
+**Data:** 2026-08-04 (status das fases revisado em **06/08/2026**). **Objetivo:** produto no ar (bots + Stripe), WhatsApp via Evolution API, apps via Expo Go e correção das discrepâncias de `status.md`.
 
-## Verificação de credenciais (feita hoje, read-only)
+## Status das fases (06/08/2026)
+
+| Fase | Status | Observação |
+|---|---|---|
+| 0 — Credenciais | ✔️ **Concluída** | Bots, Stripe, OpenRouter e Evolution válidos e ativos (`/health` verificado) |
+| 1 — No ar | ✔️ **Concluída** | `telegram:true, whatsapp:true, ai:true, stripe:true` (boot 06/08) |
+| 2 — Stripe | ✔️ **Concluída** *(exceto 2.8)* | Preços sincronizados pelo `setup.mjs`; **2.8 catálogo único pendente** |
+| 3 — Evolution | ✔️ **Concluída** | `evolution:true`; item 11 (documentação) feito em 06/08 no `SETUP.md` |
+| 4 — Apps mobile | 🔶 **Parcial** | `.env` criados; `scripts/create-student.mjs` nunca criado; testes via Expo Go pendentes |
+| 5 — Correções/docs | 🔶 **Parcial** | 5.1–5.2 concluídos em 06/08 (docs e git); 5.5 branding e 5.3 técnicos pendentes |
+| 6 — Segurança | 🔶 **Parcial** | 6.2 segredos movidos p/ `~/secrets-backup/`; 6.1 **rotação ainda pendente**; 6.3 Vault descartado; 6.4 túnel removido |
+
+Verificação de credenciais (feita em 04/08, read-only):
 
 | Recurso | Estado verificado | Consequência |
 |---|---|---|
@@ -127,7 +139,7 @@ A "documentação de criação de planos via API" é o `scripts/setup.mjs` (seç
 
 Prioridade por impacto:
 
-1. **Docs desatualizados:** `README.md` e `docs/ESCOPO.md` — atualizar: contagem de testes (182, não 117/134), preços do catálogo, Evolution API documentada, estado real de bots/Stripe, apps "não publicados" (até EAS). `docs/ENTREGA.md:13` ("Stripe ✅ produção") corrigir.
+1. **Docs desatualizados:** ✔️ feito em 06/08 — `README.md` e `docs/ESCOPO.md` atualizados (testes 229/54, preços do catálogo, Evolution ativa, apps não publicados até EAS). `docs/archive/ENTREGA.md:13` ("Stripe ✅ produção") é registro histórico.
 2. **Versionamento:** commitar (com `.env` ignorado) apps mobile, `packages/`, migrations `0014–0021`, docs novos — hoje tudo untracked.
 3. **Web:** remover card duplicado "Alunos ativos" (`apps/web/app/page.tsx:49,56`); habilitar resposta no Inbox (backend já tem `POST /v1/coach/conversations/:id/messages`); persistir aprovação na Revisão (`revisao/page.tsx:21`, hoje em memória); tirar o hardcode `professional_top` do trial (`CommercialBillingPanel.tsx:34`).
 4. **App aluno:** replicar `skipIf` do servidor no onboarding (`onboarding.tsx:10-29`) e cobrir `goal: performance` / `activity_level: athlete`.
@@ -157,9 +169,27 @@ Prioridade por impacto:
 
 ## Critérios globais de aceite
 
-- `/health` → `ai:true, telegram:true, evolution:true, stripe:true`.
-- Bot responde em Telegram **e** WhatsApp (Evolution) com fluxos completos.
+- `/health` → `ai:true, telegram:true, evolution:true, stripe:true`. ✅ verificado em 06/08
+- Bot responde em Telegram **e** WhatsApp (Evolution) com fluxos completos. ✅ ativo
 - `doctor.mjs` sem `fail`.
 - Assinatura de teste Stripe refletida no banco/painel (modo test).
 - Apps aluno e coach navegáveis via Expo Go nos roteiros das Fases 4.4/4.5.
-- `README.md`/`ESCOPO.md` refletindo a realidade; git com os arquivos pendentes commitados.
+- `README.md`/`ESCOPO.md` refletindo a realidade; git commitado. ✅ concluído em 06/08
+
+---
+
+## Pendências abertas consolidadas (06/08/2026)
+
+Fonte: `status.md` (04/08, arquivado) + fases acima. Tudo que resta para operar comercialmente:
+
+| # | Pendência | Onde |
+|---|---|---|
+| P1 | **Catálogo único**: bot `/planos` usa `products`; painel usa `billing_plans` — escolher um (recommendado `billing_plans`) e migrar `billing/plans.ts` | Fase 2.8 |
+| P2 | **Rotação de credenciais** trocadas em texto aberto (token Telegram, Stripe, OpenRouter, service role) + MFA | Fase 6.1 / `docs/SEGURANCA.md` |
+| P3 | **Branding**: `Cadia` → `Ascenda` no bot (`router.ts`, `scheduler.ts`) e produto Stripe | Fase 5.5 |
+| P4 | **Picker de foto de progresso** no app aluno (backend pronto, sem upload no app) | Plano mobile |
+| P5 | **Push** desligado (`PUSH_ENABLED=false`) — decisão consciente até publicar apps | docs/operacional |
+| P6 | **Invites** com resgate em fila/confirmação explícita (hoje resgata na primeira mensagem) | router |
+| P7 | **Anamnese do app** sem condicionais (pergunta gestação a qualquer sexo) + hardcode `professional_top` no trial | Fase 5.4/5.3 |
+| P8 | **Testes dos apps** via Expo Go (precisa de `scripts/create-student.mjs`) | Fase 4 |
+| P9 | **Calibrar cotas/custos IA** com dados reais do beta | `PLANO_SPRINTS.md` (Sprint 7) |

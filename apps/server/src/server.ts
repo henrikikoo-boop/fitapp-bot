@@ -14,6 +14,7 @@ import {
 } from './messaging/whatsapp.js';
 import { constructWebhookEvent, handleStripeEvent } from './billing/stripe.js';
 import { registerApiRoutes } from './api/routes.js';
+import { registerAdminRoutes } from './api/admin/routes.js';
 import { registerHealthRoute } from './api/health.js';
 import { registerV1Routes } from './api/v1.js';
 import { registerMetricsRoute } from './api/metrics.js';
@@ -21,15 +22,28 @@ import { metrics } from './observability/metrics.js';
 import { claimWebhookDelivery } from './repos/phase4.js';
 import { db } from './lib/db.js';
 import { randomUUID } from 'node:crypto';
+import { createMessageQueueInfrastructure, type MessageQueueInfrastructure } from './jobs/queue.js';
+import { withConversationLock } from './repos/conversation.js';
+import { buildTraceparent, enterTraceContext, getTraceContext, runWithTrace, startSpan } from './lib/trace.js';
 
 const adapters: Record<string, ChannelAdapter> = {
   telegram: telegramAdapter,
   whatsapp: whatsappAdapter,
 };
 
-const volatileWebhookIds = new Set<string>();
+let messageQueues: MessageQueueInfrastructure | null = null;
 
-/** Durable claim when migration 0016 is available, bounded memory fallback otherwise. */
+function getMessageQueues(): MessageQueueInfrastructure {
+  return messageQueues ??= createMessageQueueInfrastructure();
+}
+
+export async function closeServerMessageQueues(): Promise<void> {
+  if (!messageQueues) return;
+  await messageQueues.close();
+  messageQueues = null;
+}
+
+/** Durable claim is mandatory; an in-memory fallback is unsafe with replicas. */
 async function shouldProcessWebhook(provider: string, eventId: string | undefined, payload: unknown): Promise<boolean> {
   if (!eventId) return true;
   try {
@@ -37,18 +51,9 @@ async function shouldProcessWebhook(provider: string, eventId: string | undefine
     if (!firstDelivery) metrics.increment('webhook_duplicates_total', { provider });
     return firstDelivery;
   } catch (err) {
-    // Keep legacy webhook availability if the additive table is not deployed.
-    // The fallback is process-local and intentionally not presented as durable.
     logger.warn({ err, provider }, 'idempotência durável de webhook indisponível');
-    metrics.increment('webhook_idempotency_fallback_total', { provider });
-    const key = `${provider}:${eventId}`;
-    if (volatileWebhookIds.has(key)) {
-      metrics.increment('webhook_duplicates_total', { provider });
-      return false;
-    }
-    volatileWebhookIds.add(key);
-    if (volatileWebhookIds.size > 10_000) volatileWebhookIds.delete(volatileWebhookIds.values().next().value as string);
-    return true;
+    metrics.increment('webhook_idempotency_failures_total', { provider });
+    throw new Error(`webhook deduplication unavailable for ${provider}`);
   }
 }
 
@@ -59,33 +64,94 @@ async function shouldProcessWebhook(provider: string, eventId: string | undefine
  * receberem 200 em poucos segundos, e uma chamada de IA leva bem mais que isso.
  * Responder 200 na hora e trabalhar depois é o que evita mensagem duplicada.
  */
-async function processInBackground(msg: InboundMessage): Promise<void> {
+export async function processInBackground(msg: InboundMessage): Promise<void> {
+  // Span próprio (`job.inbound.process`, stack.md §19): roda tanto no
+  // caminho direto (fila desabilitada) quanto dentro do worker, e nos dois
+  // casos precisa reconstruir o contexto a partir do que o webhook gravou na
+  // mensagem — o worker não herda o AsyncLocalStorage do processo HTTP.
+  const jobSpan = startSpan({
+    traceparent: msg.traceparent,
+    correlationId: msg.correlationId ?? msg.externalId,
+    causationId: msg.causationId ?? null,
+  });
+  return runWithTrace(jobSpan, () => processInboundMessage(msg));
+}
+
+async function processInboundMessage(msg: InboundMessage): Promise<void> {
   const adapter = adapters[msg.channel];
   if (!adapter) return;
 
+  metrics.increment('inbound_messages_total', { channel: msg.channel });
+  metrics.addGauge('inbound_messages_in_flight', 1, { channel: msg.channel });
+  const startedAt = Date.now();
   try {
-    const replies = await handleMessage(msg);
-    for (const reply of replies) {
-      const sent = await adapter.send(msg.externalId, reply);
-      await logMessage({
-        kind: msg.channel,
-        externalId: msg.externalId,
-        direction: 'out',
-        body: reply.text.slice(0, 2000),
-        providerMessageId: sent.providerMessageId ?? null,
-      });
+    await withConversationLock(msg.channel, msg.externalId, async () => {
+      const replies = await handleMessage(msg);
+      if (msg.channel === 'telegram' && features.queue) {
+        const queued = await getMessageQueues().enqueueOutboundTelegramBatch(
+          msg.externalId,
+          replies,
+          { jobId: `reply:${msg.channel}:${msg.providerMessageId ?? randomUUID()}` },
+          msg.receivedAt.toISOString(),
+        );
+        if (queued.length !== replies.length || queued.some((result) => !result.queued)) {
+          throw new Error('telegram outbound queue unavailable');
+        }
+        return;
+      }
+
+      for (const reply of replies) {
+        const sent = await adapter.send(msg.externalId, reply);
+        await logMessage({
+          kind: msg.channel,
+          externalId: msg.externalId,
+          direction: 'out',
+          body: reply.text.slice(0, 2000),
+          providerMessageId: sent.providerMessageId ?? null,
+        });
+      }
+    });
+    metrics.observe('webhook_processing_duration_ms', Date.now() - startedAt, { channel: msg.channel });
+    if (!(msg.channel === 'telegram' && features.queue)) {
+      metrics.observe('webhook_e2e_latency_ms', Date.now() - msg.receivedAt.getTime(), { channel: msg.channel });
     }
   } catch (err) {
+    metrics.increment('inbound_messages_failed_total', { channel: msg.channel, error_type: classifyMessageError(err) });
     logger.error({ err, channel: msg.channel }, 'falha ao processar mensagem');
-    try {
-      await adapter.send(msg.externalId, {
-        text: 'Tive um problema aqui. Tenta de novo em instantes, por favor.',
-        parseMode: 'plain',
-      });
-    } catch {
-      // Se nem o aviso de erro sai, o canal está fora. Já logamos acima.
-    }
+    throw err;
+  } finally {
+    metrics.addGauge('inbound_messages_in_flight', -1, { channel: msg.channel });
   }
+}
+
+function classifyMessageError(error: unknown): string {
+  const text = `${error instanceof Error ? error.name : ''} ${error instanceof Error ? error.message : String(error)}`.toLowerCase();
+  if (text.includes('429') || text.includes('rate limit')) return 'rate_limit';
+  if (text.includes('timeout') || text.includes('timed out')) return 'timeout';
+  if (text.includes('telegram') || text.includes('whatsapp') || text.includes('openrouter') || text.includes('provider')) return 'provider';
+  return 'unknown';
+}
+
+/** Carimba a mensagem com o span HTTP ativo para o job herdar depois (stack.md §19). */
+function attachTrace(msg: InboundMessage): void {
+  const ctx = getTraceContext();
+  if (!ctx) return;
+  msg.correlationId = ctx.correlationId;
+  msg.causationId = null;
+  msg.traceparent = buildTraceparent(ctx.traceId, ctx.spanId);
+}
+
+async function dispatchInboundMessage(msg: InboundMessage): Promise<boolean> {
+  if (!features.queue) {
+    // Local/test environments may intentionally run without Redis. Production
+    // fails configuration validation before reaching this compatibility path.
+    void processInBackground(msg);
+    return true;
+  }
+  const result = await getMessageQueues().enqueueInbound(msg, {
+    jobId: `inbound:${msg.channel}:${msg.providerMessageId ?? `${msg.externalId}:${msg.receivedAt.getTime()}`}`,
+  });
+  return result.queued;
 }
 
 /** Origens do painel permitidas a chamar a API (CORS). */
@@ -107,9 +173,11 @@ function isAllowedOrigin(origin: string | undefined): origin is string {
 
 export async function buildServer(): Promise<FastifyInstance> {
   const app = Fastify({
-    // O cast mantém a instância no tipo padrão do Fastify; sem ele o pino
-    // concreto vaza para a assinatura e contamina todo consumidor de `app`.
-    logger: logger as FastifyBaseLogger,
+    // Fastify 5 separa `logger` (opções para criar um pino novo) de
+    // `loggerInstance` (uma instância pino já pronta, o nosso caso). O cast
+    // mantém a instância no tipo padrão do Fastify; sem ele o pino concreto
+    // vaza para a assinatura e contamina todo consumidor de `app`.
+    loggerInstance: logger as FastifyBaseLogger,
     trustProxy: true,
     bodyLimit: 2 * 1024 * 1024,
     genReqId: () => randomUUID(),
@@ -124,8 +192,11 @@ export async function buildServer(): Promise<FastifyInstance> {
       ? suppliedCorrelation
       : request.id;
     (request as FastifyRequestWithStart).correlationId = correlationId;
+    const httpSpan = startSpan({ traceparent: request.headers.traceparent as string | undefined, correlationId });
+    enterTraceContext(httpSpan);
     reply.header('X-Request-Id', request.id);
     reply.header('X-Correlation-Id', correlationId);
+    reply.header('traceparent', buildTraceparent(httpSpan.traceId, httpSpan.spanId));
     reply.header('X-Release-Id', config.RELEASE_ID);
     const origin = request.headers.origin;
     if (isAllowedOrigin(origin)) {
@@ -148,6 +219,9 @@ export async function buildServer(): Promise<FastifyInstance> {
       status: reply.statusCode,
     });
     metrics.observe('http_request_duration_ms', Date.now() - startedAt, { route });
+    const memory = process.memoryUsage();
+    metrics.setGauge('process_resident_memory_bytes', memory.rss, { process: 'server' });
+    metrics.setGauge('process_heap_used_bytes', memory.heapUsed, { process: 'server' });
     request.log.info({ requestId: request.id, correlationId: (request as FastifyRequestWithStart).correlationId, route, statusCode: reply.statusCode }, 'request complete');
   });
 
@@ -168,7 +242,7 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   registerHealthRoute(app, '', {
     checkDatabase: async () => {
-      const { error } = await db.from('coaches').select('id').limit(1);
+      const { error } = await db.from('students').select('id').limit(1);
       return !error;
     },
   });
@@ -194,7 +268,13 @@ export async function buildServer(): Promise<FastifyInstance> {
       if (callbackId) void answerCallbackQuery(callbackId);
 
       const msg = parseTelegramUpdate(update);
-      if (msg) void processInBackground(msg);
+      if (msg) {
+        attachTrace(msg);
+        metrics.increment('webhook_received_total', { channel: 'telegram' });
+        if (!(await dispatchInboundMessage(msg))) {
+          return reply.code(503).send({ ok: false, error: 'queue_unavailable' });
+        }
+      }
 
       return reply.code(200).send({ ok: true });
     });
@@ -219,7 +299,13 @@ export async function buildServer(): Promise<FastifyInstance> {
       }
 
       for (const msg of parseWhatsAppWebhook(request.body as WhatsAppWebhookBody)) {
-        if (await shouldProcessWebhook('whatsapp', msg.providerMessageId, msg.raw)) void processInBackground(msg);
+        if (await shouldProcessWebhook('whatsapp', msg.providerMessageId, msg.raw)) {
+          attachTrace(msg);
+          metrics.increment('webhook_received_total', { channel: 'whatsapp' });
+          if (!(await dispatchInboundMessage(msg))) {
+            return reply.code(503).send({ ok: false, error: 'queue_unavailable' });
+          }
+        }
       }
 
       return reply.code(200).send({ ok: true });
@@ -236,7 +322,13 @@ export async function buildServer(): Promise<FastifyInstance> {
         return reply.code(401).send({ ok: false });
       }
       for (const msg of parseEvolutionWebhook(body)) {
-        if (await shouldProcessWebhook('evolution', msg.providerMessageId, msg.raw)) void processInBackground(msg);
+        if (await shouldProcessWebhook('evolution', msg.providerMessageId, msg.raw)) {
+          attachTrace(msg);
+          metrics.increment('webhook_received_total', { channel: 'whatsapp', provider: 'evolution' });
+          if (!(await dispatchInboundMessage(msg))) {
+            return reply.code(503).send({ ok: false, error: 'queue_unavailable' });
+          }
+        }
       }
       return reply.code(200).send({ ok: true });
     });
@@ -276,6 +368,7 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   await registerApiRoutes(app);
   await registerV1Routes(app);
+  await registerAdminRoutes(app);
 
   return app;
 }

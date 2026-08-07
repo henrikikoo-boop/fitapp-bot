@@ -10,7 +10,7 @@ import { features } from '../../config.js';
 import { db, unwrap, unwrapMaybe, type Coach, type Student } from '../../lib/db.js';
 import { ForbiddenError } from '../../lib/errors.js';
 import { logger } from '../../lib/logger.js';
-import { listStudentsOfCoach } from '../../repos/students.js';
+import { listStudentsOfCoach } from './shared.js';
 import { activatePlan, archivePlan } from '../../repos/plans.js';
 import { logMessage } from '../../repos/conversation.js';
 import { telegramAdapter } from '../../messaging/telegram.js';
@@ -245,7 +245,7 @@ export function registerCoachMobileRoutes(api: FastifyInstance): void {
       const adapter = kind === 'telegram' ? telegramAdapter : whatsappAdapter;
       if (!(await adapter.canSendFreeform(externalId))) return reply.code(409).send({ error: 'janela de atendimento encerrada', code: 'channel_window_closed', requestId: reply.request.id });
       const sent = await adapter.send(externalId, { text: body.body, parseMode: 'plain' });
-      await logMessage({ kind, externalId, studentId: student.id, coachId: request.coach!.id, direction: 'out', body: body.body, providerMessageId: sent.providerMessageId ?? null });
+      await logMessage({ kind, externalId, studentId: student.id, direction: 'out', body: body.body, providerMessageId: sent.providerMessageId ?? null });
       await markRead(request.coach!.id, kind, externalId);
       const summaries = await buildStudentSummaries([student]);
       const inbox = await buildInbox(request.coach!.id, [student], summaries);
@@ -279,9 +279,9 @@ export function registerCoachMobileRoutes(api: FastifyInstance): void {
       const accessible = await loadAccessibleStudents(request.coach!.id);
       if (!accessible.some((student) => student.id === plan.student_id)) throw new ForbiddenError('revisão não encontrada');
       if (status === 'approved') {
-        const activated = await activatePlan(plan.id, request.coach!.id);
+        const activated = await activatePlan(plan.id);
         if (plan.ai_generation_id) {
-          await db.from('ai_generations').update({ review_status: 'approved', reviewed_by_coach_id: request.coach!.id, reviewed_at: new Date().toISOString() }).eq('id', plan.ai_generation_id);
+          await db.from('ai_generations').update({ review_status: 'approved' }).eq('id', plan.ai_generation_id);
           await recordAiEvent({ generationId: plan.ai_generation_id, planId: plan.id, actorKind: 'coach', actorId: request.coach!.id, eventType: 'approved', metadata: { combined_publish: true } });
           await recordAiEvent({ generationId: plan.ai_generation_id, planId: plan.id, actorKind: 'coach', actorId: request.coach!.id, eventType: 'published', metadata: { combined_publish: true } });
         }
@@ -289,7 +289,7 @@ export function registerCoachMobileRoutes(api: FastifyInstance): void {
       } else {
         await archivePlan(plan.id);
         if (plan.ai_generation_id) {
-          await db.from('ai_generations').update({ review_status: 'rejected', reviewed_by_coach_id: request.coach!.id, reviewed_at: new Date().toISOString() }).eq('id', plan.ai_generation_id);
+          await db.from('ai_generations').update({ review_status: 'rejected' }).eq('id', plan.ai_generation_id);
           await recordAiEvent({ generationId: plan.ai_generation_id, planId: plan.id, actorKind: 'coach', actorId: request.coach!.id, eventType: 'rejected', metadata: {} });
         }
       }

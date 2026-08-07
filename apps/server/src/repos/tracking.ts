@@ -1,8 +1,7 @@
 import { calculatePollock7, type PollockSex } from '../domain/skinfolds.js';
-import {
-  db, unwrap, unwrapMaybe, type BiologicalSex, type Checkin, type Measurement,
-  type SkinfoldAssessment,
-} from '../lib/db.js';
+import { type BiologicalSex, type Checkin, type Measurement, type SkinfoldAssessment } from '../lib/db.js';
+import { sql } from 'drizzle-orm';
+import { getDrizzleConnection } from '../db/drizzle/client.js';
 
 // O cálculo de progresso é puro e vive em `domain/progress.ts`. Reexportamos
 // aqui para que quem já consome o repositório não precise conhecer os dois
@@ -41,36 +40,25 @@ export interface MeasurementInput {
 }
 
 export async function recordMeasurement(input: MeasurementInput): Promise<Measurement> {
-  return unwrap<Measurement>(
-    await db
-      .from('measurements')
-      .insert({
-        student_id: input.studentId,
-        measured_at: input.measuredAt ?? new Date().toISOString(),
-        weight_kg: input.weightKg ?? null,
-        body_fat_pct: input.bodyFatPct ?? null,
-        waist_cm: input.waistCm ?? null,
-        hip_cm: input.hipCm ?? null,
-        chest_cm: input.chestCm ?? null,
-        arm_cm: input.armCm ?? null,
-        arm_left_relaxed_cm: input.armLeftRelaxedCm ?? null,
-        arm_right_relaxed_cm: input.armRightRelaxedCm ?? null,
-        arm_left_contracted_cm: input.armLeftContractedCm ?? null,
-        arm_right_contracted_cm: input.armRightContractedCm ?? null,
-        thigh_cm: input.thighCm ?? null,
-        thigh_left_cm: input.thighLeftCm ?? null,
-        thigh_right_cm: input.thighRightCm ?? null,
-        forearm_left_cm: input.forearmLeftCm ?? null,
-        forearm_right_cm: input.forearmRightCm ?? null,
-        calf_cm: input.calfCm ?? null,
-        calf_left_cm: input.calfLeftCm ?? null,
-        calf_right_cm: input.calfRightCm ?? null,
-        neck_cm: input.neckCm ?? null,
-        notes: input.notes ?? null,
-      })
-      .select('*')
-      .single(),
-  );
+  const row = (await getDrizzleConnection().db.execute(sql`
+    insert into measurements (
+      student_id, measured_at, weight_kg, body_fat_pct, waist_cm, hip_cm, chest_cm,
+      arm_cm, arm_left_relaxed_cm, arm_right_relaxed_cm, arm_left_contracted_cm,
+      arm_right_contracted_cm, thigh_cm, thigh_left_cm, thigh_right_cm,
+      forearm_left_cm, forearm_right_cm, calf_cm, calf_left_cm, calf_right_cm,
+      neck_cm, notes
+    ) values (
+      ${input.studentId}, ${input.measuredAt ?? new Date().toISOString()}, ${input.weightKg ?? null},
+      ${input.bodyFatPct ?? null}, ${input.waistCm ?? null}, ${input.hipCm ?? null}, ${input.chestCm ?? null},
+      ${input.armCm ?? null}, ${input.armLeftRelaxedCm ?? null}, ${input.armRightRelaxedCm ?? null},
+      ${input.armLeftContractedCm ?? null}, ${input.armRightContractedCm ?? null}, ${input.thighCm ?? null},
+      ${input.thighLeftCm ?? null}, ${input.thighRightCm ?? null}, ${input.forearmLeftCm ?? null},
+      ${input.forearmRightCm ?? null}, ${input.calfCm ?? null}, ${input.calfLeftCm ?? null},
+      ${input.calfRightCm ?? null}, ${input.neckCm ?? null}, ${input.notes ?? null}
+    ) returning *
+  `)).rows[0] as unknown as Measurement | undefined;
+  if (!row) throw new Error('db: measurement insert returned no row');
+  return row;
 }
 
 export interface SkinfoldAssessmentInput {
@@ -107,56 +95,40 @@ export async function recordSkinfoldAssessment(input: SkinfoldAssessmentInput): 
       })
     : null;
 
-  return unwrap<SkinfoldAssessment>(
-    await db
-      .from('skinfold_assessments')
-      .insert({
-        student_id: input.studentId,
-        measurement_id: input.measurementId ?? null,
-        measured_at: input.measuredAt ?? new Date().toISOString(),
-        chest_mm: input.chestMm,
-        midaxillary_mm: input.midaxillaryMm,
-        triceps_mm: input.tricepsMm,
-        subscapular_mm: input.subscapularMm,
-        abdominal_mm: input.abdominalMm,
-        suprailiac_mm: input.suprailiacMm,
-        thigh_mm: input.thighMm,
-        sum7_mm: result?.sum7Mm ?? input.chestMm + input.midaxillaryMm + input.tricepsMm +
-          input.subscapularMm + input.abdominalMm + input.suprailiacMm + input.thighMm,
-        age_years: input.ageYears ?? null,
-        sex: input.sex ?? null,
-        body_density: result?.bodyDensity ?? null,
-        estimated_body_fat_pct: result?.estimatedBodyFatPct ?? null,
-        notes: input.notes ?? null,
-      })
-      .select('*')
-      .single(),
-  );
+  const sum7Mm = result?.sum7Mm ?? input.chestMm + input.midaxillaryMm + input.tricepsMm +
+    input.subscapularMm + input.abdominalMm + input.suprailiacMm + input.thighMm;
+
+  const row = (await getDrizzleConnection().db.execute(sql`
+    insert into skinfold_assessments (
+      student_id, measurement_id, measured_at, chest_mm, midaxillary_mm, triceps_mm,
+      subscapular_mm, abdominal_mm, suprailiac_mm, thigh_mm, sum7_mm, age_years, sex,
+      body_density, estimated_body_fat_pct, notes
+    ) values (
+      ${input.studentId}, ${input.measurementId ?? null}, ${input.measuredAt ?? new Date().toISOString()},
+      ${input.chestMm}, ${input.midaxillaryMm}, ${input.tricepsMm}, ${input.subscapularMm},
+      ${input.abdominalMm}, ${input.suprailiacMm}, ${input.thighMm}, ${sum7Mm}, ${input.ageYears ?? null},
+      ${input.sex ?? null}, ${result?.bodyDensity ?? null}, ${result?.estimatedBodyFatPct ?? null}, ${input.notes ?? null}
+    ) returning *
+  `)).rows[0] as unknown as SkinfoldAssessment | undefined;
+  if (!row) throw new Error('db: skinfold assessment insert returned no row');
+  return row;
 }
 
 export async function listSkinfoldAssessments(
   studentId: string,
   limit = 50,
 ): Promise<SkinfoldAssessment[]> {
-  return unwrap<SkinfoldAssessment[]>(
-    await db
-      .from('skinfold_assessments')
-      .select('*')
-      .eq('student_id', studentId)
-      .order('measured_at', { ascending: false })
-      .limit(limit),
-  );
+  return (await getDrizzleConnection().db.execute(sql`
+    select * from skinfold_assessments where student_id = ${studentId}
+    order by measured_at desc limit ${limit}
+  `)).rows as unknown as SkinfoldAssessment[];
 }
 
 export async function listMeasurements(studentId: string, limit = 50): Promise<Measurement[]> {
-  return unwrap<Measurement[]>(
-    await db
-      .from('measurements')
-      .select('*')
-      .eq('student_id', studentId)
-      .order('measured_at', { ascending: false })
-      .limit(limit),
-  );
+  return (await getDrizzleConnection().db.execute(sql`
+    select * from measurements where student_id = ${studentId}
+    order by measured_at desc limit ${limit}
+  `)).rows as unknown as Measurement[];
 }
 
 export interface CheckinInput {
@@ -179,38 +151,88 @@ export interface CheckinInput {
  * estragariam a série de aderência.
  */
 export async function upsertCheckin(input: CheckinInput): Promise<Checkin> {
-  return unwrap<Checkin>(
-    await db
-      .from('checkins')
-      .upsert(
-        {
-          student_id: input.studentId,
-          kind: input.kind ?? 'daily',
-          reference_date: input.referenceDate,
-          diet_adherence_pct: input.dietAdherencePct ?? null,
-          workout_completed: input.workoutCompleted ?? null,
-          weight_kg: input.weightKg ?? null,
-          sleep_hours: input.sleepHours ?? null,
-          water_liters: input.waterLiters ?? null,
-          energy_level: input.energyLevel ?? null,
-          mood: input.mood ?? null,
-          notes: input.notes ?? null,
-        },
-        { onConflict: 'student_id,kind,reference_date' },
-      )
-      .select('*')
-      .single(),
-  );
+  const row = (await getDrizzleConnection().db.execute(sql`
+    insert into checkins (
+      student_id, kind, reference_date, diet_adherence_pct, workout_completed,
+      weight_kg, sleep_hours, water_liters, energy_level, mood, notes
+    ) values (
+      ${input.studentId}, ${input.kind ?? 'daily'}, ${input.referenceDate}, ${input.dietAdherencePct ?? null},
+      ${input.workoutCompleted ?? null}, ${input.weightKg ?? null}, ${input.sleepHours ?? null},
+      ${input.waterLiters ?? null}, ${input.energyLevel ?? null}, ${input.mood ?? null}, ${input.notes ?? null}
+    ) on conflict (student_id, kind, reference_date) do update set
+      diet_adherence_pct = excluded.diet_adherence_pct,
+      workout_completed = excluded.workout_completed, weight_kg = excluded.weight_kg,
+      sleep_hours = excluded.sleep_hours, water_liters = excluded.water_liters,
+      energy_level = excluded.energy_level, mood = excluded.mood, notes = excluded.notes
+    returning *
+  `)).rows[0] as unknown as Checkin | undefined;
+  if (!row) throw new Error('db: checkin upsert returned no row');
+
+  // Write-through para o snapshot diário (Fase 5) — só o check-in 'daily'
+  // conta para aderência; o 'weekly' é outro tipo de registro, não entra aqui.
+  if (row.kind === 'daily') {
+    await getDrizzleConnection().db.execute(sql`
+      insert into student_daily_metrics (student_id, reference_date, checkin_completed, diet_adherence_pct, workout_completed, weight_kg, water_liters)
+      values (${row.student_id}, ${row.reference_date}, true, ${row.diet_adherence_pct}, ${row.workout_completed}, ${row.weight_kg}, ${row.water_liters})
+      on conflict (student_id, reference_date) do update set
+        checkin_completed = true, diet_adherence_pct = excluded.diet_adherence_pct,
+        workout_completed = excluded.workout_completed,
+        weight_kg = coalesce(excluded.weight_kg, student_daily_metrics.weight_kg),
+        water_liters = coalesce(excluded.water_liters, student_daily_metrics.water_liters),
+        updated_at = now()
+    `);
+  }
+
+  return row;
+}
+
+/**
+ * Registra peso no snapshot diário sem exigir um check-in completo — chamado
+ * por `recordMeasurement` (peso pode vir de /peso, fora do check-in).
+ */
+export async function touchDailyMetricWeight(studentId: string, referenceDate: string, weightKg: number): Promise<void> {
+  await getDrizzleConnection().db.execute(sql`
+    insert into student_daily_metrics (student_id, reference_date, weight_kg)
+    values (${studentId}, ${referenceDate}, ${weightKg})
+    on conflict (student_id, reference_date) do update set
+      weight_kg = excluded.weight_kg, updated_at = now()
+  `);
 }
 
 export async function listCheckins(studentId: string, sinceDays = 30): Promise<Checkin[]> {
   const since = new Date(Date.now() - sinceDays * 86_400_000).toISOString().slice(0, 10);
-  return unwrap<Checkin[]>(
-    await db
-      .from('checkins')
-      .select('*')
-      .eq('student_id', studentId)
-      .gte('reference_date', since)
-      .order('reference_date', { ascending: false }),
-  );
+  return (await getDrizzleConnection().db.execute(sql`
+    select * from checkins where student_id = ${studentId} and reference_date >= ${since}
+    order by reference_date desc
+  `)).rows as unknown as Checkin[];
+}
+
+/**
+ * Soma o que já foi registrado por foto de refeição hoje, no fuso do aluno —
+ * base determinística do consultor de macros (domain/macro-budget.ts). Usa o
+ * ponto médio de cada faixa (lo/hi): para orçamento restante precisa de um
+ * número, não de um intervalo.
+ */
+export async function sumMealPhotosToday(
+  studentId: string,
+  referenceDate: string,
+  timezone: string,
+): Promise<{ kcal: number; proteinG: number; carbsG: number; fatG: number }> {
+  const row = (await getDrizzleConnection().db.execute(sql`
+    select
+      coalesce(sum((estimated_calories_lo + estimated_calories_hi) / 2.0), 0) as kcal,
+      coalesce(sum((estimated_protein_g_lo + estimated_protein_g_hi) / 2.0), 0) as protein_g,
+      coalesce(sum((estimated_carbs_g_lo + estimated_carbs_g_hi) / 2.0), 0) as carbs_g,
+      coalesce(sum((estimated_fat_g_lo + estimated_fat_g_hi) / 2.0), 0) as fat_g
+    from meal_photos
+    where student_id = ${studentId}
+      and (created_at at time zone ${timezone})::date = ${referenceDate}::date
+  `)).rows[0] as unknown as { kcal: string; protein_g: string; carbs_g: string; fat_g: string } | undefined;
+
+  return {
+    kcal: Math.round(Number(row?.kcal ?? 0)),
+    proteinG: Math.round(Number(row?.protein_g ?? 0)),
+    carbsG: Math.round(Number(row?.carbs_g ?? 0)),
+    fatG: Math.round(Number(row?.fat_g ?? 0)),
+  };
 }

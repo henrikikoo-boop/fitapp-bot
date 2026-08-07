@@ -14,10 +14,15 @@ services:
       context: .
       dockerfile: apps/server/Dockerfile
     restart: unless-stopped
+    deploy:
+      replicas: ${SERVER_REPLICAS:-1}
     env_file: .env
     environment:
       NODE_ENV: production
       PORT: 3000
+    depends_on:
+      redis:
+        condition: service_healthy
     expose:
       - '3000'
     healthcheck:
@@ -26,6 +31,26 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    command: ['node', 'apps/server/dist/worker.js']
+    restart: unless-stopped
+    deploy:
+      replicas: ${WORKER_REPLICAS:-1}
+    env_file: .env
+    environment:
+      NODE_ENV: production
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "process.exit(0)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   web:
     build:
@@ -82,18 +107,21 @@ services:
       - '5432'
 
 
-  # Optional BullMQ transport. The server intentionally does not depend_on this
-  # service; without the `queue` profile it is not created and the application
-  # keeps its PostgreSQL-backed scheduler.
+  # BullMQ is a mandatory dependency for the production bot. Keeping Redis in
+  # the default profile prevents an accidental inline-processing deployment.
   redis:
     image: redis:7-alpine
-    profiles: ['queue']
     restart: unless-stopped
     command: ['redis-server', '--appendonly', 'yes']
     volumes:
       - redis_data:/data
     expose:
       - '6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   caddy:
     image: caddy:2-alpine

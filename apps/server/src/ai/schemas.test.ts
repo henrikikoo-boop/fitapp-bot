@@ -92,6 +92,7 @@ const mealBase: AiMealPhoto = {
   estimated_carbs_g_hi: 85,
   estimated_fat_g_lo: 10,
   estimated_fat_g_hi: 18,
+  estimated_micronutrients: { fiber_g: 6, sodium_mg: 420 },
   uncertainty_reasons: [],
   moderation_flags: [],
   needs_clarification: false,

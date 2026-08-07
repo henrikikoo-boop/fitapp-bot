@@ -120,6 +120,7 @@ export function sanitizeMealPhotoOutput(output: AiMealPhoto): {
   estimatedProteinG: { lo: number; hi: number };
   estimatedCarbsG: { lo: number; hi: number };
   estimatedFatG: { lo: number; hi: number };
+  estimatedMicronutrients: Record<string, number>;
   uncertaintyReasons: string[];
   moderationFlags: string[];
   needsClarification: boolean;
@@ -139,6 +140,9 @@ export function sanitizeMealPhotoOutput(output: AiMealPhoto): {
     estimatedProteinG: pair(output.estimated_protein_g_lo, output.estimated_protein_g_hi, 500),
     estimatedCarbsG: pair(output.estimated_carbs_g_lo, output.estimated_carbs_g_hi, 1000),
     estimatedFatG: pair(output.estimated_fat_g_lo, output.estimated_fat_g_hi, 500),
+    estimatedMicronutrients: Object.fromEntries(
+      Object.entries(output.estimated_micronutrients).filter(([, v]) => typeof v === 'number' && Number.isFinite(v)),
+    ) as Record<string, number>,
     uncertaintyReasons: output.uncertainty_reasons.slice(0, 10),
     moderationFlags: output.moderation_flags.slice(0, 10),
     needsClarification: output.needs_clarification,

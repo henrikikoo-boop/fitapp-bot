@@ -5,9 +5,9 @@ import { ForbiddenError } from '../../lib/errors.js';
 import { calculateBodyComposition } from '../../domain/body-composition.js';
 import { computeProgress, listCheckins, listMeasurements, listSkinfoldAssessments } from '../../repos/tracking.js';
 import { listPlans } from '../../repos/plans.js';
-import { getLatestAnamnesis, listStudentsOfCoach } from '../../repos/students.js';
+import { getLatestAnamnesis } from '../../repos/students.js';
 import { assertOwnsStudent, type AuthenticatedRequest } from '../auth.js';
-import { sendError } from './shared.js';
+import { listStudentsOfCoach, sendError } from './shared.js';
 
 export function registerStudentRoutes(api: FastifyInstance): void {
   api.get('/students', async (request: AuthenticatedRequest, reply) => {

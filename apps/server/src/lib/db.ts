@@ -1,7 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { config } from '../config.js';
+import type { AdherenceBarrier } from '../repos/adherence.js';
 
-export type StudentProfile = 'basic' | 'ai' | 'coached';
+export type StudentProfile = 'basic' | 'ai';
 export type StudentStatus = 'pending_anamnesis' | 'active' | 'paused' | 'churned';
 export type ChannelKind = 'telegram' | 'whatsapp';
 export type PlanKind = 'diet' | 'workout';
@@ -31,7 +32,6 @@ export interface Coach {
 export interface Student {
   id: string;
   auth_user_id?: string | null;
-  coach_id: string | null;
   profile: StudentProfile;
   status: StudentStatus;
   full_name: string | null;
@@ -48,7 +48,22 @@ export interface Student {
   communications_consent_at?: string | null;
   last_seen_at: string | null;
   created_at: string;
+  /** Bloco 5 do onboarding (cadia-refactor.md §4) — preferências vivas, fora do fluxo de anamnese. */
+  checkin_cadence: CheckinCadence;
+  reminder_hour: number;
+  communication_tone: CommunicationTone;
+  wants_weight_reminder: boolean;
+  wants_weekly_summary: boolean;
+  first_commitment: string | null;
+  first_weekly_summary_at: string | null;
+  /** Lembretes adaptativos (cadia-refactor.md §13) — zera a cada check-in. */
+  consecutive_missed_checkins: number;
 }
+
+export type CheckinCadence = 'daily' | 'weekdays' | 'few_times_week';
+export type CommunicationTone = 'direct' | 'friendly' | 'motivational';
+export type ExistingPlanSource = 'self' | 'professional' | 'app' | 'other';
+export type DietAttemptDuration = 'never' | 'less_than_month' | 'one_to_three_months' | 'three_to_six_months' | 'more_than_six_months';
 
 export interface StudentChannel {
   id: string;
@@ -79,6 +94,13 @@ export interface Anamnesis {
   is_pregnant_or_breastfeeding: boolean;
   has_eating_disorder_history: boolean;
   completed_at: string | null;
+  /** Blocos 2-4 do onboarding (cadia-refactor.md §4) — pontuais, versionados com a anamnese. */
+  success_definition: string | null;
+  has_existing_plan: boolean | null;
+  existing_plan_source: ExistingPlanSource | null;
+  diet_attempt_duration: DietAttemptDuration | null;
+  meal_prep_minutes: number | null;
+  primary_barrier: AdherenceBarrier | null;
 }
 
 export interface Measurement {
@@ -174,12 +196,9 @@ export interface Plan {
   target_carbs_g: number | null;
   target_fat_g: number | null;
   created_by: AuthorKind;
-  created_by_coach_id: string | null;
+  source: 'user_defined' | 'imported_professional' | 'imported_other' | 'cadia_assisted';
   ai_generation_id: string | null;
   ai_original_content?: PlanContent | null;
-  review_diff?: Record<string, unknown> | null;
-  approved_by_coach_id: string | null;
-  approved_at: string | null;
   starts_on: string | null;
   ends_on: string | null;
   created_at: string;

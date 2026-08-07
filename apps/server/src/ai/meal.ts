@@ -1,11 +1,13 @@
 import { config } from '../config.js';
-import { db, unwrap, type Anamnesis, type Student } from '../lib/db.js';
+import { db, unwrap, unwrapMaybe, type Anamnesis, type Student } from '../lib/db.js';
 import { DomainError } from '../lib/errors.js';
 import { evaluateAiEligibility } from '../domain/guardrails.js';
 import { ageAtDate } from '../domain/skinfolds.js';
 import { resolveOperationId } from './operation-id.js';
 import { withProviderReservation } from '../billing/ai-gate.js';
 import { signedPhotoUrl } from '../repos/media.js';
+import { lookupFoodComposition } from '../repos/food-composition.js';
+import { shouldUseEconomyPhotoModel } from '../billing/photo-soft-cap.js';
 import { logger } from '../lib/logger.js';
 import {
   AiUnavailableError, chatCompletion, contentWithImages, estimateCostUsdMicros,
@@ -20,9 +22,10 @@ import { z } from 'zod';
 /**
  * Análise de refeição por foto.
  *
- * A IA devolve FAIXAS de kcal/macros — nunca precisão falsa. O custo na classe
- * `gpt-4o-mini` é de frações de centavo por foto; mesmo assim a análise entra
- * na cota `meal_photos` (3 fotos/dia no Full) e no teto mensal por aluno.
+ * A IA devolve FAIXAS de kcal/macros — nunca precisão falsa. O custo por foto
+ * (GPT-5.6 Luna) é de frações de centavo; mesmo assim a análise entra na
+ * cota `meal_photos` (Essencial e Plus, ver Sprint 3 do plano de execução)
+ * e no teto mensal por aluno.
  */
 
 export const MEAL_PHOTO_SYSTEM_PROMPT = `Você é um assistente de análise de refeições por foto de um aluno de acompanhamento físico.
@@ -31,11 +34,15 @@ Regras:
 - Responda somente em JSON, sem preâmbulo, seguindo este contrato:
   detected_items (array de {name, estimated_portion, confidence: low|medium|high}),
   estimated_calories_lo/hi, estimated_protein_g_lo/hi, estimated_carbs_g_lo/hi,
-  estimated_fat_g_lo/hi (números), uncertainty_reasons (array), moderation_flags
-  (array), needs_clarification (bool), summary (string).
-- Estimar nutrição por foto é IMPRECISO: sempre devolva FAIXAS (min/max) e, se
-  a foto não permitir estimar (prato turvo, ângulo ruim, embrulhado), use
-  needs_clarification: true e amplie a margem.
+  estimated_fat_g_lo/hi (números), estimated_micronutrients (objeto opcional
+  com fiber_g, sodium_mg, iron_mg, calcium_mg, vitamin_c_mg — só inclua o que
+  conseguir estimar com alguma confiança, omita o resto), uncertainty_reasons
+  (array), moderation_flags (array), needs_clarification (bool), summary (string).
+- Estimar nutrição por foto é IMPRECISO: sempre devolva FAIXAS (min/max) para
+  calorias e macros e, se a foto não permitir estimar (prato turvo, ângulo
+  ruim, embrulhado), use needs_clarification: true e amplie a margem.
+  Micronutrientes são estimativa pontual, não faixa — é um sinal aproximado,
+  não uma meta.
 - Nunca use tom de diagnóstico médico nem recomende tratamento. Se o prato
   parecer fora do padrão alimentar, registre apenas como moderation_flags
   descritiva.
@@ -48,21 +55,49 @@ export interface MealPhotoResult {
   photoUrl: string | null;
 }
 
+/**
+ * Ancora os itens detectados pela visão computacional em dado real da fonte
+ * de composição de alimentos, quando existir (repos/food-composition.ts).
+ * Best-effort e nunca bloqueia: sem tabela populada (TBCA ainda não
+ * importada), toda busca volta vazia e a análise segue só com a estimativa
+ * visual — a mesma resposta de hoje, sem regressão.
+ */
+async function matchFoodComposition(
+  items: SanitizedMealPhoto['detectedItems'],
+): Promise<Record<string, { source: string; name: string } | null>> {
+  const matches = await Promise.all(
+    items.map(async (item) => {
+      try {
+        const [best] = await lookupFoodComposition(item.name, { limit: 1 });
+        return best ? { source: best.sourceCode, name: best.name } : null;
+      } catch (err) {
+        logger.warn({ err, item: item.name }, 'falha ao consultar composição de alimentos — seguindo só com estimativa visual');
+        return null;
+      }
+    }),
+  );
+  return Object.fromEntries(items.map((item, i) => [item.name, matches[i] ?? null]));
+}
+
 async function recordMealPhoto(input: {
   studentId: string;
   generationId: string;
-  coachId: string | null;
   photoPath: string;
+  mediaHash: string | null;
   analysis: SanitizedMealPhoto;
   warnings: string[];
+  foodCompositionMatches: Record<string, { source: string; name: string } | null>;
 }): Promise<void> {
   unwrap(
     await db.from('meal_photos').insert({
       student_id: input.studentId,
       ai_generation_id: input.generationId,
-      coach_id: input.coachId,
       photo_path: input.photoPath,
-      detected_items: input.analysis.detectedItems as unknown as object,
+      media_hash: input.mediaHash,
+      detected_items: input.analysis.detectedItems.map((item) => ({
+        ...item,
+        foodCompositionMatch: input.foodCompositionMatches[item.name] ?? null,
+      })) as unknown as object,
       estimated_calories_lo: input.analysis.estimatedCalories.lo,
       estimated_calories_hi: input.analysis.estimatedCalories.hi,
       estimated_protein_g_lo: input.analysis.estimatedProteinG.lo,
@@ -71,6 +106,7 @@ async function recordMealPhoto(input: {
       estimated_carbs_g_hi: input.analysis.estimatedCarbsG.hi,
       estimated_fat_g_lo: input.analysis.estimatedFatG.lo,
       estimated_fat_g_hi: input.analysis.estimatedFatG.hi,
+      estimated_micronutrients: input.analysis.estimatedMicronutrients,
       uncertainty_reasons: input.analysis.uncertaintyReasons,
       moderation_flags: input.analysis.moderationFlags,
       summary: input.analysis.summary,
@@ -80,14 +116,76 @@ async function recordMealPhoto(input: {
   );
 }
 
+interface CachedMealPhotoRow {
+  ai_generation_id: string | null;
+  detected_items: SanitizedMealPhoto['detectedItems'];
+  estimated_calories_lo: number; estimated_calories_hi: number;
+  estimated_protein_g_lo: number; estimated_protein_g_hi: number;
+  estimated_carbs_g_lo: number; estimated_carbs_g_hi: number;
+  estimated_fat_g_lo: number; estimated_fat_g_hi: number;
+  estimated_micronutrients: Record<string, number>;
+  uncertainty_reasons: string[];
+  moderation_flags: string[];
+  needs_clarification: boolean;
+  summary: string;
+  guardrail_flags: string[];
+}
+
+/**
+ * Mesma foto (hash idêntico) já analisada para este aluno: reaproveita o
+ * resultado em vez de cobrar a IA/cota de novo (cache.md §4.1). Cobre o
+ * caso comum de reenvio por falha de rede ou o usuário mandando a mesma
+ * imagem duas vezes.
+ */
+async function findCachedMealPhoto(studentId: string, mediaHash: string): Promise<MealPhotoResult | null> {
+  const row = unwrapMaybe<CachedMealPhotoRow>(
+    await db
+      .from('meal_photos')
+      .select('ai_generation_id, detected_items, estimated_calories_lo, estimated_calories_hi, estimated_protein_g_lo, estimated_protein_g_hi, estimated_carbs_g_lo, estimated_carbs_g_hi, estimated_fat_g_lo, estimated_fat_g_hi, estimated_micronutrients, uncertainty_reasons, moderation_flags, summary, guardrail_flags')
+      .eq('student_id', studentId)
+      .eq('media_hash', mediaHash)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  );
+  if (!row) return null;
+
+  return {
+    analysis: {
+      detectedItems: row.detected_items,
+      estimatedCalories: { lo: row.estimated_calories_lo, hi: row.estimated_calories_hi },
+      estimatedProteinG: { lo: row.estimated_protein_g_lo, hi: row.estimated_protein_g_hi },
+      estimatedCarbsG: { lo: row.estimated_carbs_g_lo, hi: row.estimated_carbs_g_hi },
+      estimatedFatG: { lo: row.estimated_fat_g_lo, hi: row.estimated_fat_g_hi },
+      estimatedMicronutrients: row.estimated_micronutrients ?? {},
+      uncertaintyReasons: row.uncertainty_reasons,
+      moderationFlags: row.moderation_flags,
+      needsClarification: false,
+      summary: row.summary,
+    },
+    warnings: row.guardrail_flags,
+    generationId: row.ai_generation_id ?? '',
+    photoUrl: null,
+  };
+}
+
 export async function analyzeMealPhoto(input: {
   student: Student;
   anamnesis: Anamnesis | null;
   storagePath: string;
+  mediaHash?: string | null;
   operationId?: string;
   coachId?: string;
 }): Promise<MealPhotoResult> {
   const { student } = input;
+
+  if (input.mediaHash) {
+    const cached = await findCachedMealPhoto(student.id, input.mediaHash);
+    if (cached) {
+      logger.info({ studentId: student.id }, 'foto de refeição repetida — reaproveitando análise já feita');
+      return cached;
+    }
+  }
 
   const verdict = evaluateAiEligibility(student, input.anamnesis);
   if (!verdict.allowed) {
@@ -109,6 +207,15 @@ export async function analyzeMealPhoto(input: {
   if (!photoUrl) {
     throw new DomainError('Não consegui acessar sua foto agora. Tenta de novo em instantes.');
   }
+
+  // Soft-cap do Plus (cadia-execution-plan.md §3.2): nunca bloqueia o
+  // registro, só troca para o modelo econômico depois de muitas análises
+  // completas no mês.
+  const useEconomyModel = await shouldUseEconomyPhotoModel(student.id).catch((err) => {
+    logger.warn({ err, studentId: student.id }, 'não consegui avaliar o soft-cap de fotos — seguindo com o modelo padrão');
+    return false;
+  });
+  const photoModel = useEconomyModel ? config.AI_PHOTO_MODEL_ECONOMY : config.AI_PHOTO_MODEL;
 
   const profile = [
     student.sex ? (student.sex === 'female' ? 'sexo feminino' : student.sex === 'male' ? 'sexo masculino' : 'sexo não binário') : 'sexo não informado',
@@ -133,7 +240,7 @@ export async function analyzeMealPhoto(input: {
           { role: 'system', content: MEAL_PHOTO_SYSTEM_PROMPT },
           { role: 'user', content: contentWithImages(userPrompt, [{ url: photoUrl }]) },
         ],
-        { jsonMode: true, temperature: 0.2, model: config.AI_PHOTO_MODEL, operationId },
+        { jsonMode: true, temperature: 0.2, model: photoModel, operationId },
       ),
   );
 
@@ -149,8 +256,8 @@ export async function analyzeMealPhoto(input: {
 
   const generationId = await logGeneration({
     studentId: student.id,
-    coachId: input.coachId ?? null,
     purpose: 'meal_photo',
+    imageCount: 1,
     systemPrompt: MEAL_PHOTO_SYSTEM_PROMPT,
     userPrompt,
     result,
@@ -160,13 +267,16 @@ export async function analyzeMealPhoto(input: {
     decision: warnings.length ? 'allow_with_warnings' : 'allow',
   });
 
+  const foodCompositionMatches = await matchFoodComposition(analysis.detectedItems);
+
   await recordMealPhoto({
     studentId: student.id,
     generationId,
-    coachId: input.coachId ?? null,
     photoPath: input.storagePath,
+    mediaHash: input.mediaHash ?? null,
     analysis,
     warnings,
+    foodCompositionMatches,
   });
 
   if (warnings.length) {

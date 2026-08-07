@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { config } from '../config.js';
 import { db } from '../lib/db.js';
 import { logger } from '../lib/logger.js';
-import { fetchIpv4 } from '../lib/http.js';
+import { fetchIpv4WithRetry } from '../lib/http.js';
 import type { ChannelAdapter, InboundMessage, OutboundMessage, ReplyButton } from './types.js';
 
 /**
@@ -51,7 +51,7 @@ interface WhatsAppWebhookBody {
 
 async function callGraph<T>(body: unknown): Promise<T> {
   const url = `https://graph.facebook.com/${GRAPH_VERSION}/${config.WHATSAPP_PHONE_NUMBER_ID}/messages`;
-  const response = await fetchIpv4(url, {
+  const response = await fetchIpv4WithRetry(url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.WHATSAPP_ACCESS_TOKEN}`,
@@ -81,7 +81,7 @@ async function uploadGraphMedia(document: { filename: string; content: Buffer; m
   ];
 
   const url = `https://graph.facebook.com/${GRAPH_VERSION}/${config.WHATSAPP_PHONE_NUMBER_ID}/media`;
-  const response = await fetchIpv4(url, {
+  const response = await fetchIpv4WithRetry(url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${config.WHATSAPP_ACCESS_TOKEN}`,
@@ -170,6 +170,17 @@ const officialWhatsAppAdapter: ChannelAdapter = {
       return { providerMessageId: result.messages?.[0]?.id };
     }
 
+    if (message.images?.length) {
+      for (const image of message.images) {
+        await callGraph<{ messages?: { id: string }[] }>({
+          to: externalId,
+          type: 'image',
+          image: { link: image.url },
+        });
+      }
+      if (!message.text) return {};
+    }
+
     const interactive = message.buttons?.length
       ? buildInteractive(message.text, message.buttons)
       : null;
@@ -224,10 +235,11 @@ function evolutionSettings(options: EvolutionAdapterOptions) {
 
 /**
  * Cria o adapter isolando o transporte HTTP. A instância de produção usa
- * `fetchIpv4`, enquanto os testes podem fornecer um mock sem tocar na rede.
+ * `fetchIpv4WithRetry`, enquanto os testes podem fornecer um mock sem tocar
+ * na rede.
  */
 export function createEvolutionAdapter(options: EvolutionAdapterOptions = {}): ChannelAdapter {
-  const fetcher = options.fetcher ?? fetchIpv4;
+  const fetcher = options.fetcher ?? fetchIpv4WithRetry;
 
   return {
     kind: 'whatsapp',
@@ -255,6 +267,25 @@ async send(externalId, message) {
         const docBody = await response.json().catch(() => ({})) as { key?: { id?: string }; message?: string };
         if (!response.ok) throw new Error(`evolution: ${docBody.message ?? response.status}`);
         return { providerMessageId: docBody.key?.id };
+      }
+
+      if (message.images?.length) {
+        const url = `${settings.apiUrl.replace(/\/$/, '')}/message/sendMedia/${encodeURIComponent(settings.instance)}`;
+        for (const image of message.images) {
+          const response = await fetcher(url, {
+            method: 'POST',
+            headers: { apikey: settings.apiKey, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              number: externalId.replace(/@c\.us$/, ''),
+              mediatype: 'image',
+              media: image.url,
+              delay: 0,
+            }),
+          });
+          const imgBody = await response.json().catch(() => ({})) as { key?: { id?: string }; message?: string };
+          if (!response.ok) throw new Error(`evolution: ${imgBody.message ?? response.status}`);
+        }
+        if (!message.text) return {};
       }
 
       const url = `${settings.apiUrl.replace(/\/$/, '')}/message/sendText/${encodeURIComponent(settings.instance)}`;
@@ -299,20 +330,30 @@ export const whatsappAdapter: ChannelAdapter = {
     if (officialConfigured && await officialWhatsAppAdapter.canSendFreeform(externalId)) {
       try { return await officialWhatsAppAdapter.send(externalId, message); }
       catch (err) {
-        if (!evolutionEnabled()) throw err;
-        logger.warn({ err }, 'Cloud API falhou; usando Evolution API como fallback');
+        // Fallback para Evolution troca de identidade/número de origem em
+        // tempo real — só acontece com WHATSAPP_FALLBACK_ALLOWED=true
+        // explícito. Sem a flag, propaga o erro e deixa a fila de saída
+        // retentar no mesmo provider (Fase 1, Sprint 8).
+        if (!config.WHATSAPP_FALLBACK_ALLOWED || !evolutionEnabled()) throw err;
+        logger.warn({ err }, 'Cloud API falhou; usando Evolution API como fallback (WHATSAPP_FALLBACK_ALLOWED=true)');
         return evolutionAdapter.send(externalId, message);
       }
     }
-    if (evolutionEnabled()) return evolutionAdapter.send(externalId, message);
+    if (config.WHATSAPP_FALLBACK_ALLOWED && evolutionEnabled()) return evolutionAdapter.send(externalId, message);
     return officialWhatsAppAdapter.send(externalId, message);
   },
 
   async canSendFreeform(externalId) {
     const provider = config.WHATSAPP_PROVIDER;
+    const officialConfigured = Boolean(config.WHATSAPP_PHONE_NUMBER_ID && config.WHATSAPP_ACCESS_TOKEN && config.WHATSAPP_VERIFY_TOKEN);
     if (provider === 'evolution') return evolutionEnabled();
     if (provider === 'official') return officialWhatsAppAdapter.canSendFreeform(externalId);
-    if (evolutionEnabled()) return true;
+    // Sem credenciais oficiais, Evolution é o canal primário (não é fallback
+    // de identidade, é a única opção configurada). Com credenciais oficiais,
+    // só conta a capacidade da Evolution se o fallback estiver habilitado
+    // explicitamente — mesmo critério usado em `send`.
+    if (!officialConfigured && evolutionEnabled()) return true;
+    if (config.WHATSAPP_FALLBACK_ALLOWED && evolutionEnabled()) return true;
     return officialWhatsAppAdapter.canSendFreeform(externalId);
   },
 };

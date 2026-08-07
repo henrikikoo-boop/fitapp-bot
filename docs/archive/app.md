@@ -1,3 +1,10 @@
+# Especificação de produto/UX — wireframes (aluno, painel, coach)
+
+> **Arquivado em 06/08/2026.** Referência de visão de produto. Caminhos de
+> código e arquitetura aqui estão superados (ver `docs/ESTRUTURA_PASTAS.md`).
+> Decisões de design ainda válidas foram absorvidas por `docs/design-system.md`
+> e pelos planos `docs/ui-refactor-*.md`.
+
 0. Princípios que regem todas as telas
 Princípio	Aplicação prática
 Uma decisão por tela	O aluno abre o app suado, com pressa. Se precisa escolher, você falhou.

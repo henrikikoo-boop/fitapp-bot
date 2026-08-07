@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { db, unwrap } from '../../lib/db.js';
-import { listStudentsOfCoach } from '../../repos/students.js';
+import { listStudentsOfCoach } from './shared.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { sendError } from './shared.js';
 

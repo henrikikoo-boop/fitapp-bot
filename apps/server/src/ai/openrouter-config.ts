@@ -2,8 +2,8 @@
  * OpenRouter Configuration for FitApp
  * 
  * Model Strategy:
- * - Default: "hy3" (tencent/hy3-preview) - cheap and fast for simple queries
- * - Fallback: "deepseek/deepseek-v4-pro" - only when Hy3 is unavailable
+ * - Default: DeepSeek V4 Flash - cheap and fast for simple queries
+ * - Fallback: tencent/hy3-preview - only when the primary is unavailable
  */
 
 export interface ModelConfig {
@@ -32,9 +32,9 @@ export interface ModelSelectionContext {
 
 // Default configuration
 const DEFAULT_CONFIG: ModelConfig = {
-  defaultModel: 'tencent/hy3-preview',
-  fallbackModel: 'deepseek/deepseek-v4-pro',
-  fastModel: 'tencent/hy3-preview',
+  defaultModel: 'deepseek/deepseek-v4-flash',
+  fallbackModel: 'tencent/hy3-preview',
+  fastModel: 'deepseek/deepseek-v4-flash',
   timeoutMs: 60_000,
   maxRetries: 2,
 };
@@ -70,9 +70,9 @@ export function selectModel(
  */
 export function getModelConfig(): ModelConfig {
   // Allow override via environment variable
-  const defaultModel = 'tencent/hy3-preview';
-  const fallbackModel = 'deepseek/deepseek-v4-pro';
-  
+  const defaultModel = 'deepseek/deepseek-v4-flash';
+  const fallbackModel = 'tencent/hy3-preview';
+
   return {
     ...DEFAULT_CONFIG,
     defaultModel,

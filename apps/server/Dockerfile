@@ -51,6 +51,7 @@ COPY --from=build --chown=app:app /app/packages/contracts ./packages/contracts
 COPY --from=build --chown=app:app /app/packages/domain-core ./packages/domain-core
 COPY --from=build --chown=app:app /app/packages/sdk ./packages/sdk
 COPY --from=build --chown=app:app /app/apps/server/dist ./apps/server/dist
+COPY --from=build --chown=app:app /app/apps/server/assets ./apps/server/assets
 COPY --from=build --chown=app:app /app/apps/server/package.json ./apps/server/
 COPY --chown=app:app db ./db
 COPY --chown=app:app scripts ./scripts

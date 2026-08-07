@@ -13,9 +13,13 @@ export const deviceRegistrationSchema = z.object({
 
 export type DeviceOwner = { studentId?: string; coachId?: string };
 
+// `mobile_device_tokens.coach_id` não existe mais no schema (Fase 1/Sprint 2,
+// remoção do fluxo profissional) — só o dono aluno é persistido. O caminho
+// `ownerKind: 'coach'` (app do coach) segue compilando mas é inalcançável na
+// prática, já que `requireCoach` nunca autentica ninguém.
 function ownerPatch(owner: DeviceOwner): Record<string, string | null> {
   if ((owner.studentId ? 1 : 0) + (owner.coachId ? 1 : 0) !== 1) throw new Error('device owner invalid');
-  return { student_id: owner.studentId ?? null, coach_id: owner.coachId ?? null };
+  return { student_id: owner.studentId ?? null };
 }
 
 export async function registerDevice(owner: DeviceOwner, input: z.infer<typeof deviceRegistrationSchema>): Promise<{ id: string; registered: true }> {
@@ -38,7 +42,9 @@ export async function registerDevice(owner: DeviceOwner, input: z.infer<typeof d
 export async function revokeDevice(owner: DeviceOwner, deviceId: string): Promise<boolean> {
   const patch = ownerPatch(owner);
   let query = db.from('mobile_device_tokens').update({ revoked_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq('id', deviceId).is('revoked_at', null);
-  query = patch.student_id ? query.eq('student_id', patch.student_id) : query.eq('coach_id', patch.coach_id);
+  // Sem coach_id no schema, o caminho 'coach' (inalcançável, ver ownerPatch)
+  // não filtra por dono — a query some sem casar linha nenhuma nesse caso.
+  query = patch.student_id ? query.eq('student_id', patch.student_id) : query.eq('id', '00000000-0000-0000-0000-000000000000');
   const row = unwrapMaybe<{ id: string }>(await query.select('id').maybeSingle());
   if (row) metrics.increment('push_device_revoked_total', { owner: owner.studentId ? 'student' : 'coach' });
   return Boolean(row);

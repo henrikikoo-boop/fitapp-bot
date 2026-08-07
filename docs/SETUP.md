@@ -119,9 +119,15 @@ menu - Abrir o menu
 checkin - Check-in do dia
 peso - Registrar peso
 medidas - Registrar medidas
+avaliacao - Avaliação corporal por foto
+refeicao - Análise de refeição por foto
+segundaopiniao - Segunda opinião de IA
+ajustar - Ajustar dieta ou treino com IA
 dieta - Ver minha dieta
 treino - Ver meu treino
 progresso - Meu progresso
+relatorio - Relatório em PDF
+habitos - Minhas sequências
 resumo - Resumo do progresso por IA
 anamnese - Refazer anamnese
 perfil - Meus dados cadastrais
@@ -156,31 +162,31 @@ Aluno que chega sem código vira **avulso** (perfil básico) e pode assinar pelo
 2. Escolha o modelo em `AI_MODEL`. Trocar aqui não exige mexer em código.
 3. Ajuste `AI_DAILY_BUDGET_CENTS` — teto de gasto diário, em centavos de dólar.
 
-Sugestões de modelo, do mais barato ao mais capaz:
+Sugestões de modelo (padrões do repositório — troque em `AI_MODEL`,
+`AI_FALLBACK_MODEL` e `AI_PHOTO_MODEL`):
 
 | Modelo | Perfil |
 |---|---|
-| `anthropic/claude-3.5-haiku` | rápido e barato — bom padrão |
-| `anthropic/claude-sonnet-4` | planos mais bem estruturados |
-| `openai/gpt-4o-mini` | alternativa econômica |
+| `tencent/hy3-preview` | padrão atual do produto (texto) |
+| `deepseek/deepseek-v4-pro` | fallback automático quando o primário falha |
+| `openai/gpt-4o-mini` | visão — avaliação corporal por foto |
+| `openai/whisper-1` | transcrição de voz (`WHISPER_MODEL`) |
 
 > **Deixe `AI_DAILY_BUDGET_CENTS` sempre configurado.** É o que impede um laço
 > de retry mal comportado de queimar a chave inteira numa madrugada.
 
 ### Stripe
 
-1. **Produtos → adicionar** — crie um preço recorrente mensal para cada plano.
-2. Cole cada `price_...` no banco:
-   ```sql
-   update products set stripe_price_id = 'price_xxx' where code = 'student_basic';
-   update products set stripe_price_id = 'price_yyy' where code = 'student_ai';
-   ```
-3. **Developers → Webhooks → Add endpoint**
+Os **produtos e preços são criados automaticamente** pelo `setup.mjs` (lê o
+catálogo do banco — `products` legado e `billing_plans` — e sincroniza com a
+Stripe usando `lookup_key`). Nada para cadastrar na mão.
+
+1. **Developers → Webhooks → Add endpoint**
    - URL: `https://seudominio.com.br/webhooks/stripe`
    - Eventos: `checkout.session.completed`, `customer.subscription.created`,
      `customer.subscription.updated`, `customer.subscription.deleted`,
      `invoice.paid`, `invoice.payment_failed`
-4. Copie o *Signing secret* (`whsec_...`) para `STRIPE_WEBHOOK_SECRET`.
+2. Copie o *Signing secret* (`whsec_...`) para `STRIPE_WEBHOOK_SECRET`.
 
 Teste antes de ir para produção:
 
@@ -238,9 +244,9 @@ webhook da instância para `https://seudominio.com.br/webhooks/evolution`
 (aceita o `apikey` do envelope ou o `EVOLUTION_WEBHOOK_SECRET` custom). O passo
 a passo completo está em `docs/operacional/PLANO_ACAO.md` (Fase 3).
 
-> **Estado atual:** na produção o container da Evolution está de pé, mas o
-> servidor ainda reporta `evolution:false` no boot — o WhatsApp **não** está
-> recebendo/respondendo mensagens. A ativação é pendência do plano (Fase 3).
+> **Estado atual:** na produção o WhatsApp está **ativo** via Evolution
+> (`evolution:true` no boot, verificado em 06/08). A API oficial da Meta segue
+> disponível como alternativa.
 
 ---
 
@@ -292,7 +298,7 @@ systemctl reload sshd
 ## 4. Verificação automática do banco
 
 Antes de testar na mão, dá para validar o esquema inteiro contra um Postgres
-de verdade. Estes testes aplicam as 21 migrações do zero e conferem o que mais
+de verdade. Estes testes aplicam as 25 migrações do zero e conferem o que mais
 importa: as restrições de integridade, as políticas de acesso e a função de
 exclusão de dados.
 

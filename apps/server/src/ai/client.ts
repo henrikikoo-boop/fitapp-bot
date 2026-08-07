@@ -1,7 +1,7 @@
 import { config } from '../config.js';
 import { db, unwrap } from '../lib/db.js';
 import { logger } from '../lib/logger.js';
-import { fetchIpv4 } from '../lib/http.js';
+import { fetchIpv4WithRetry } from '../lib/http.js';
 import { metrics } from '../observability/metrics.js';
 
 /**
@@ -60,6 +60,10 @@ export interface CompletionResult {
  * tabela cotam como `gpt-4o-mini` — pecar para o cuidado, não para o gasto.
  */
 export const ESTIMATE_MODEL_PRICES: Readonly<Record<string, { inputPerMtok: number; outputPerMtok: number }>> = {
+  // Tier econômico padrão de texto (cache.md).
+  'deepseek/deepseek-v4-flash': { inputPerMtok: 0.084, outputPerMtok: 0.168 },
+  // Tier de qualidade econômica: visão e structured output crítico (cache.md).
+  'openai/gpt-5.6-luna': { inputPerMtok: 0.2, outputPerMtok: 1.2 },
   'openai/gpt-4o-mini': { inputPerMtok: 0.15, outputPerMtok: 0.6 },
   'openai/gpt-4o': { inputPerMtok: 2.5, outputPerMtok: 10 },
   'google/gemini-2.0-flash': { inputPerMtok: 0.1, outputPerMtok: 0.4 },
@@ -87,6 +91,16 @@ export function estimateCostUsdMicros(input: {
   return Math.round(costUsd * 1_000_000);
 }
 
+/** Whisper Large V3 Turbo (Groq) cobra por hora de áudio, não por token. */
+const WHISPER_COST_PER_HOUR_USD = 0.111;
+
+/** Estima o custo em micros de dólar de uma transcrição a partir da duração. */
+export function estimateWhisperCostUsdMicros(durationSeconds: number): number {
+  if (durationSeconds < 0) throw new RangeError('duration must be nonnegative');
+  const costUsd = (durationSeconds / 3600) * WHISPER_COST_PER_HOUR_USD;
+  return Math.round(costUsd * 1_000_000);
+}
+
 export class AiUnavailableError extends Error {
   constructor(message: string, readonly retryable = false) {
     super(message);
@@ -110,40 +124,55 @@ async function requestCompletion(
   const startedAt = Date.now();
   metrics.increment('ai_requests_total', { model });
 
-  // Roteamento de provider só se aplica ao modelo primário (Luna via openai/flex).
-  const providerOnly = model === config.AI_MODEL && config.AI_MODEL_PROVIDER_ONLY
-    ? config.AI_MODEL_PROVIDER_ONLY.split(',').map((s) => s.trim()).filter(Boolean)
+  // Cada modelo pode ter seu próprio pin de provider: o texto (DeepSeek V4
+  // Flash) fica sempre no provider `deepseek` para aproveitar prompt caching;
+  // a visão (GPT-5.6 Luna) fica no `openai/flex`. O fallback textual
+  // (AI_FALLBACK_MODEL) não tem pin — deve poder rotear livremente.
+  const providerOnlyRaw =
+    model === config.AI_MODEL ? config.AI_MODEL_PROVIDER_ONLY
+      : model === config.AI_PHOTO_MODEL ? config.AI_PHOTO_MODEL_PROVIDER_ONLY
+        : '';
+  const providerOnly = providerOnlyRaw
+    ? providerOnlyRaw.split(',').map((s) => s.trim()).filter(Boolean)
     : [];
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), config.AI_REQUEST_TIMEOUT_MS);
-
+  // fetchIpv4WithRetry já cuida de timeout por tentativa e retry com backoff
+  // para falha transitória (408/425/429/5xx) — mesma política já usada pelo
+  // adapter do Telegram, agora também aqui e no WhatsApp (Sprint 8 do plano
+  // de execução). Uma segunda tentativa de IA não duplica custo: quem chama
+  // `chatCompletion` está sempre atrás de `withProviderReservation`, que
+  // idempotiza pelo operationId.
   let response: Response;
   try {
-    response = await fetchIpv4(`${config.OPENROUTER_BASE_URL}/chat/completions`, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        Authorization: `Bearer ${config.OPENROUTER_API_KEY}`,
-        'Content-Type': 'application/json',
-        // OpenRouter usa estes dois para atribuição de tráfego.
-        'HTTP-Referer': config.PUBLIC_URL,
-        'X-Title': 'Cadia',
-        ...(opts.operationId ? { 'X-Request-ID': opts.operationId } : {}),
+    response = await fetchIpv4WithRetry(
+      `${config.OPENROUTER_BASE_URL}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.OPENROUTER_API_KEY}`,
+          'Content-Type': 'application/json',
+          // OpenRouter usa estes dois para atribuição de tráfego.
+          'HTTP-Referer': config.PUBLIC_URL,
+          'X-Title': 'Cadia',
+          ...(opts.operationId ? { 'X-Request-ID': opts.operationId } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: opts.temperature ?? 0.4,
+          max_tokens: opts.maxTokens ?? config.AI_MAX_TOKENS,
+          ...(opts.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+          ...(providerOnly.length > 0
+            ? { provider: { only: providerOnly, allow_fallbacks: config.AI_MODEL_ALLOW_FALLBACKS } }
+            : {}),
+        }),
       },
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature: opts.temperature ?? 0.4,
-        max_tokens: opts.maxTokens ?? config.AI_MAX_TOKENS,
-        ...(opts.jsonMode ? { response_format: { type: 'json_object' } } : {}),
-        ...(providerOnly.length > 0
-          ? { provider: { only: providerOnly, allow_fallbacks: config.AI_MODEL_ALLOW_FALLBACKS } }
-          : {}),
-      }),
-    });
+      // Só 1 retry (não os 2 de default): é chamada interativa com o aluno
+      // esperando resposta no chat — cada tentativa já pode levar até
+      // AI_REQUEST_TIMEOUT_MS inteiro.
+      { timeoutMs: config.AI_REQUEST_TIMEOUT_MS, retries: 1 },
+    );
   } catch (err) {
-    clearTimeout(timeout);
     if ((err as Error).name === 'AbortError') {
       metrics.increment('ai_provider_failures_total', { reason: 'timeout' });
       throw new AiUnavailableError('A IA demorou demais para responder.', true);
@@ -151,7 +180,6 @@ async function requestCompletion(
     metrics.increment('ai_provider_failures_total', { reason: 'network' });
     throw new AiUnavailableError('A IA está indisponível no momento.', true);
   }
-  clearTimeout(timeout);
 
   if (!response.ok) {
     metrics.increment('ai_provider_failures_total', { reason: String(response.status) });
@@ -186,10 +214,10 @@ async function requestCompletion(
   };
 }
 
-/** Modelo explícito usado direto; para o padrão valem primário (Hy3) e
- * fallback (DeepSeek) quando o primário falha. Uma chamada com modelo de
- * visão explícito (avaliação corporal por foto) não desce para o fallback
- * textual — quebraria o conteúdo da imagem. */
+/** Modelo explícito usado direto; para o padrão valem primário (DeepSeek V4
+ * Flash) e fallback (hy3-preview) quando o primário falha. Uma chamada com
+ * modelo de visão explícito (foto de refeição, avaliação corporal) não desce
+ * para o fallback textual — quebraria o conteúdo da imagem. */
 export async function chatCompletion(
   messages: ChatMessage[],
   opts: { model?: string; temperature?: number; jsonMode?: boolean; maxTokens?: number; operationId?: string } = {},
@@ -232,7 +260,6 @@ export function parseJsonResponse<T>(text: string): T {
 
 export interface LogGenerationInput {
   studentId?: string | null;
-  coachId?: string | null;
   purpose: string;
   systemPrompt: string;
   userPrompt: string;
@@ -244,6 +271,8 @@ export interface LogGenerationInput {
   guardrailVersion?: string;
   decision?: string;
   fallbackUsed?: boolean;
+  imageCount?: number;
+  audioSeconds?: number;
 }
 
 export async function logGeneration(input: LogGenerationInput): Promise<string> {
@@ -252,7 +281,6 @@ export async function logGeneration(input: LogGenerationInput): Promise<string> 
       .from('ai_generations')
       .insert({
         student_id: input.studentId ?? null,
-        coach_id: input.coachId ?? null,
         purpose: input.purpose,
         model: input.result?.model ?? config.AI_MODEL,
         provider: 'openrouter',
@@ -270,6 +298,8 @@ export async function logGeneration(input: LogGenerationInput): Promise<string> 
         guardrail_version: input.guardrailVersion ?? 's10-11.1',
         decision: input.decision ?? 'allow',
         fallback_used: input.fallbackUsed ?? false,
+        image_count: input.imageCount ?? 0,
+        audio_seconds: input.audioSeconds ?? 0,
       })
       .select('id')
       .single(),

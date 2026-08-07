@@ -1,0 +1,540 @@
+import { db } from '../lib/db.js';
+import { logger } from '../lib/logger.js';
+import { ageAtDate } from '../domain/skinfolds.js';
+import type { InboundMessage, OutboundMessage } from '../messaging/types.js';
+import { clearState, setState } from '../repos/conversation.js';
+import { updateStudent, type StudentContext } from '../repos/students.js';
+import {
+  computeProgress, listCheckins, listMeasurements,
+  recordMeasurement, recordSkinfoldAssessment,
+  todayInTimezone, touchDailyMetricWeight, upsertCheckin,
+} from '../repos/tracking.js';
+import { attachPhotoToToday, storeProgressPhoto } from '../repos/media.js';
+import { scheduleNextCheckinReminder } from '../jobs/scheduler.js';
+import { recordDomainEvent } from '../repos/domain-events.js';
+import { recordAdherenceEvent, type AdherenceBarrier } from '../repos/adherence.js';
+import { BARRIER_BUTTONS, BARRIER_OPTIONS, parseBarrier } from './anamnesis.js';
+import { mainMenu } from './menu.js';
+
+/** Abaixo disso, o check-in pergunta o que atrapalhou — acima, seguimos direto. */
+const LOW_ADHERENCE_THRESHOLD = 80;
+
+// -----------------------------------------------------------------------------
+// Fotos de progresso
+// -----------------------------------------------------------------------------
+
+export async function handleProgressPhoto(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  const media = msg.media!;
+
+  const { path } = await storeProgressPhoto(ctx.student.id, msg.channel, media.providerId);
+  const total = await attachPhotoToToday(ctx.student.id, path);
+
+  logger.info({ studentId: ctx.student.id, total }, 'foto de progresso guardada');
+
+  const messages: OutboundMessage[] = [
+    {
+      text:
+        total === 1
+          ? '📸 Foto de progresso guardada! Ela fica visível só para você.'
+          : `📸 Guardada — ${total} fotos registradas hoje.`,
+      parseMode: 'plain',
+    },
+  ];
+
+  // Aproveita o momento: quem manda foto costuma estar disposto a pesar.
+  const today = todayInTimezone(ctx.student.timezone);
+  const { data: hasCheckin } = await db
+    .from('checkins')
+    .select('id')
+    .eq('student_id', ctx.student.id)
+    .eq('reference_date', today)
+    .maybeSingle();
+
+  if (!hasCheckin) {
+    messages.push({
+      text: 'Quer registrar o peso de hoje também?',
+      parseMode: 'plain',
+      buttons: [
+        { label: '⚖️ Registrar peso', data: 'menu:weight' },
+        { label: '✅ Fazer check-in', data: 'menu:checkin' },
+      ],
+    });
+  }
+
+  return messages;
+}
+
+// -----------------------------------------------------------------------------
+// Peso, medidas e check-in
+// -----------------------------------------------------------------------------
+
+/** Ordem das perguntas de medida; cada uma é opcional via "pular". */
+export const MEASURE_SEQUENCE = [
+  { key: 'weight', label: 'peso', unit: 'kg', column: 'weightKg', min: 25, max: 400 },
+  { key: 'chest', label: 'peito', unit: 'cm', column: 'chestCm', min: 30, max: 250 },
+  { key: 'waist', label: 'cintura', unit: 'cm', column: 'waistCm', min: 30, max: 250 },
+  { key: 'hip', label: 'quadril', unit: 'cm', column: 'hipCm', min: 30, max: 250 },
+  { key: 'arm_left_relaxed', label: 'braço esquerdo relaxado', unit: 'cm', column: 'armLeftRelaxedCm', min: 10, max: 100 },
+  { key: 'arm_left_contracted', label: 'braço esquerdo contraído', unit: 'cm', column: 'armLeftContractedCm', min: 10, max: 100 },
+  { key: 'arm_right_relaxed', label: 'braço direito relaxado', unit: 'cm', column: 'armRightRelaxedCm', min: 10, max: 100 },
+  { key: 'arm_right_contracted', label: 'braço direito contraído', unit: 'cm', column: 'armRightContractedCm', min: 10, max: 100 },
+  { key: 'forearm_left', label: 'antebraço esquerdo', unit: 'cm', column: 'forearmLeftCm', min: 10, max: 100 },
+  { key: 'forearm_right', label: 'antebraço direito', unit: 'cm', column: 'forearmRightCm', min: 10, max: 100 },
+  { key: 'thigh_left', label: 'quadríceps esquerdo', unit: 'cm', column: 'thighLeftCm', min: 20, max: 150 },
+  { key: 'thigh_right', label: 'quadríceps direito', unit: 'cm', column: 'thighRightCm', min: 20, max: 150 },
+  { key: 'calf_left', label: 'panturrilha esquerda', unit: 'cm', column: 'calfLeftCm', min: 20, max: 100 },
+  { key: 'calf_right', label: 'panturrilha direita', unit: 'cm', column: 'calfRightCm', min: 20, max: 100 },
+] as const;
+
+const SKINFOLD_SEQUENCE = [
+  { key: 'chest', label: 'peitoral', column: 'chestMm' },
+  { key: 'midaxillary', label: 'axilar média', column: 'midaxillaryMm' },
+  { key: 'triceps', label: 'tríceps', column: 'tricepsMm' },
+  { key: 'subscapular', label: 'subescapular', column: 'subscapularMm' },
+  { key: 'abdominal', label: 'abdominal', column: 'abdominalMm' },
+  { key: 'suprailiac', label: 'supra-ilíaca', column: 'suprailiacMm' },
+  { key: 'thigh', label: 'quadríceps (site da coxa)', column: 'thighMm' },
+] as const;
+
+export function measurementChoice(): OutboundMessage {
+  return {
+    text: 'O que você quer registrar?',
+    parseMode: 'plain',
+    buttons: [
+      { label: '📏 Medidas antropométricas', data: 'measure:anthropometric' },
+      { label: '📐 Dobras subcutâneas (Pollock 7)', data: 'measure:skinfolds' },
+    ],
+  };
+}
+
+export async function startAnthropometric(
+  _ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  const first = MEASURE_SEQUENCE[1]!;
+  await setState(msg.channel, msg.externalId, `measure.${first.key}`, { onlyWeight: false });
+  return [
+    {
+      text: '📏 *Medidas antropométricas*\n\nVamos registrar em centímetros. Cada item pode ser pulado.',
+      parseMode: 'markdown',
+    },
+    measurePrompt(first),
+  ];
+}
+
+export function measurePrompt(step: (typeof MEASURE_SEQUENCE)[number]): OutboundMessage {
+  return {
+    text: `Informe ${step.label} em ${step.unit}:`,
+    parseMode: 'plain',
+    buttons: [{ label: 'Pular', data: 'measure:skip' }],
+  };
+}
+
+export function parseStrictMeasurementNumber(input: string): number | null {
+  const normalized = input.trim().replace(',', '.');
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) return null;
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : null;
+}
+
+export async function continueMeasure(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  const index = MEASURE_SEQUENCE.findIndex((m) => m.key === stepKey);
+  if (index === -1) {
+    await clearState(msg.channel, msg.externalId);
+    return [mainMenu(ctx)];
+  }
+
+  const current = MEASURE_SEQUENCE[index]!;
+  const values = (draft.values ?? {}) as Record<string, number>;
+  const skipped = input === 'measure:skip' || ['pular', 'skip', '-', 'nao', 'não'].includes(input.trim().toLowerCase());
+
+  if (!skipped) {
+    const n = parseStrictMeasurementNumber(input);
+    if (n === null || n < current.min || n > current.max) {
+      return [
+        {
+          text: `Preciso de um número entre ${current.min} e ${current.max} para ${current.label}, ou *pular*.`,
+          parseMode: 'markdown',
+          buttons: [{ label: 'Pular', data: 'measure:skip' }],
+        },
+      ];
+    }
+    values[current.column] = Number(n.toFixed(1));
+  }
+
+  // Fluxo /peso pergunta só o peso e encerra.
+  const onlyWeight = stepKey === 'weight' && draft.onlyWeight !== false;
+  const next = onlyWeight ? undefined : MEASURE_SEQUENCE[index + 1];
+
+  if (next) {
+    await setState(msg.channel, msg.externalId, `measure.${next.key}`, { values, onlyWeight: false });
+    return [measurePrompt(next)];
+  }
+
+  await clearState(msg.channel, msg.externalId);
+
+  if (Object.keys(values).length === 0) {
+    return [{ text: 'Não registrei nada dessa vez.', parseMode: 'plain' }, mainMenu(ctx)];
+  }
+
+  const measurement = await recordMeasurement({ studentId: ctx.student.id, ...values });
+
+  // Peso registrado fora do check-in (ex: /peso) também entra no snapshot
+  // diário — a aderência semanal (Fase 5) não pode depender só do check-in.
+  if (typeof values.weightKg === 'number') {
+    void touchDailyMetricWeight(ctx.student.id, todayInTimezone(ctx.student.timezone), values.weightKg).catch((err) =>
+      logger.warn({ err, studentId: ctx.student.id }, 'não consegui atualizar o snapshot diário de peso'),
+    );
+  }
+
+  const summary = Object.entries(values)
+    .map(([col, v]) => {
+      const meta = MEASURE_SEQUENCE.find((m) => m.column === col)!;
+      return `${meta.label}: ${v} ${meta.unit}`;
+    })
+    .join(' · ');
+
+  return [
+    { text: `✅ Registrado — ${summary}`, parseMode: 'plain' },
+    ...(await weightFeedback(ctx)),
+    {
+      text: 'Também quer registrar as 7 dobras cutâneas de Pollock?',
+      parseMode: 'plain',
+      buttons: [{ label: '📐 Registrar Pollock 7', data: `measure:skinfolds:${measurement.id}` }],
+    },
+  ];
+}
+
+export async function startSkinfolds(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  measurementId?: string,
+): Promise<OutboundMessage[]> {
+  const first = SKINFOLD_SEQUENCE[0]!;
+  await setState(msg.channel, msg.externalId, `skinfold.${first.key}`, {
+    values: {},
+    measurementId: measurementId ?? null,
+  });
+
+  return [
+    {
+      text: [
+        '📐 *Pollock 7*',
+        '',
+        'Registre cada dobra em milímetros, usando o adipômetro. ' +
+          'A avaliação é opcional e o percentual só é calculado quando sexo e idade estão disponíveis.',
+      ].join('\n'),
+      parseMode: 'markdown',
+    },
+    askSkinfold(first.key),
+  ];
+}
+
+function askSkinfold(stepKey: string): OutboundMessage {
+  const step = SKINFOLD_SEQUENCE.find((item) => item.key === stepKey)!;
+  return {
+    text: `${step.label}: quantos milímetros?`,
+    parseMode: 'plain',
+    buttons: [{ label: 'Pular', data: 'measure:skip' }],
+  };
+}
+
+export async function continueSkinfold(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  if (input === 'measure:skip' || ['pular', 'skip'].includes(input.trim().toLowerCase())) {
+    await clearState(msg.channel, msg.externalId);
+    return [
+      { text: 'Avaliação Pollock 7 pulada. Nenhuma dobra foi salva.', parseMode: 'plain' },
+      mainMenu(ctx),
+    ];
+  }
+
+  const index = SKINFOLD_SEQUENCE.findIndex((item) => item.key === stepKey);
+  if (index === -1) {
+    await clearState(msg.channel, msg.externalId);
+    return [mainMenu(ctx)];
+  }
+
+  const current = SKINFOLD_SEQUENCE[index]!;
+  const values = (draft.values ?? {}) as Record<string, number>;
+  const n = parseStrictMeasurementNumber(input);
+  if (n === null || n < 1 || n > 100) {
+    return [
+      {
+        text: 'Informe somente um número entre 1 e 100 mm.',
+        parseMode: 'plain',
+        buttons: [{ label: 'Pular', data: 'measure:skip' }],
+      },
+    ];
+  }
+  values[current.column] = Number(n.toFixed(1));
+
+  const next = SKINFOLD_SEQUENCE[index + 1];
+  if (next) {
+    await setState(msg.channel, msg.externalId, `skinfold.${next.key}`, {
+      values,
+      measurementId: draft.measurementId ?? null,
+    });
+    return [askSkinfold(next.key)];
+  }
+
+  await clearState(msg.channel, msg.externalId);
+
+  const assessment = await recordSkinfoldAssessment({
+    studentId: ctx.student.id,
+    measurementId: typeof draft.measurementId === 'string' ? draft.measurementId : null,
+    chestMm: values.chestMm!,
+    midaxillaryMm: values.midaxillaryMm!,
+    tricepsMm: values.tricepsMm!,
+    subscapularMm: values.subscapularMm!,
+    abdominalMm: values.abdominalMm!,
+    suprailiacMm: values.suprailiacMm!,
+    thighMm: values.thighMm!,
+    ageYears: ageAtDate(ctx.student.birth_date),
+    sex: ctx.student.sex,
+  });
+
+  const result = assessment.estimated_body_fat_pct !== null
+    ? ` Percentual estimado de gordura: ${assessment.estimated_body_fat_pct}%.`
+    : ' Percentual não calculado: faltam sexo feminino/masculino ou idade válida.';
+
+  return [
+    { text: `✅ Dobras Pollock 7 registradas.${result}`, parseMode: 'plain' },
+    mainMenu(ctx),
+  ];
+}
+
+/** Compara com o registro anterior para dar retorno em vez de só confirmar. */
+async function weightFeedback(ctx: StudentContext): Promise<OutboundMessage[]> {
+  const history = await listMeasurements(ctx.student.id, 2);
+  const [latest, previous] = history;
+  if (!latest?.weight_kg || !previous?.weight_kg) return [];
+
+  const delta = Number((latest.weight_kg - previous.weight_kg).toFixed(1));
+  if (delta === 0) return [{ text: 'Mesmo peso do último registro.', parseMode: 'plain' }];
+
+  const arrow = delta > 0 ? '📈' : '📉';
+  return [
+    {
+      text: `${arrow} ${delta > 0 ? '+' : ''}${delta} kg desde o último registro.`,
+      parseMode: 'plain',
+    },
+  ];
+}
+
+export async function startCheckin(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  await setState(msg.channel, msg.externalId, 'checkin.diet', {});
+  return [
+    {
+      text: 'Como foi sua aderência à dieta hoje?',
+      parseMode: 'plain',
+      buttons: [
+        { label: '💯 100%', data: '100' },
+        { label: '👍 ~75%', data: '75' },
+        { label: '😐 ~50%', data: '50' },
+        { label: '👎 ~25%', data: '25' },
+      ],
+    },
+  ];
+}
+
+export async function continueCheckin(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepKey: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  const data = (draft.data ?? {}) as Record<string, unknown>;
+
+  const askWorkout = async (): Promise<OutboundMessage[]> => {
+    await setState(msg.channel, msg.externalId, 'checkin.workout', { data });
+    return [
+      {
+        text: 'Treinou hoje?',
+        parseMode: 'plain',
+        buttons: [
+          { label: '✅ Treinei', data: 'sim' },
+          { label: '❌ Não treinei', data: 'nao' },
+          { label: '😴 Dia de descanso', data: 'descanso' },
+        ],
+      },
+    ];
+  };
+
+  switch (stepKey) {
+    case 'diet': {
+      const pct = Number(input.replace(/\D/g, ''));
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        return [{ text: 'Escolhe uma das opções, ou manda um número de 0 a 100.', parseMode: 'plain' }];
+      }
+      data.dietAdherencePct = pct;
+
+      // Aderência baixa é o sinal que importa para o loop de barreiras
+      // (cadia-refactor.md §4/§8) — só perguntamos o motivo quando faz
+      // sentido; um dia 100% não precisa de justificativa.
+      if (pct < LOW_ADHERENCE_THRESHOLD) {
+        await setState(msg.channel, msg.externalId, 'checkin.barrier', { data });
+        return [
+          {
+            text: 'Tudo bem, dias assim acontecem. O que mais atrapalhou hoje?',
+            parseMode: 'plain',
+            buttons: BARRIER_BUTTONS,
+          },
+        ];
+      }
+
+      return askWorkout();
+    }
+
+    case 'barrier': {
+      const parsed = parseBarrier(input);
+      if ('error' in parsed) return [{ text: parsed.error, parseMode: 'plain', buttons: BARRIER_BUTTONS }];
+      data.barrier = parsed.value;
+      return askWorkout();
+    }
+
+    case 'workout': {
+      const v = input.trim().toLowerCase();
+      // Descanso planejado não conta como falha — marcamos null, não false.
+      data.workoutCompleted = v === 'descanso' ? null : ['sim', 's', 'yes'].includes(v);
+      await setState(msg.channel, msg.externalId, 'checkin.energy', { data });
+      return [
+        {
+          text: 'Como está sua energia hoje, de 1 a 5?',
+          parseMode: 'plain',
+          buttons: [
+            { label: '1 😴', data: '1' },
+            { label: '2', data: '2' },
+            { label: '3 🙂', data: '3' },
+            { label: '4', data: '4' },
+            { label: '5 🔥', data: '5' },
+          ],
+        },
+      ];
+    }
+
+    case 'energy': {
+      const n = Number(input.replace(/\D/g, ''));
+      if (!Number.isInteger(n) || n < 1 || n > 5) {
+        return [{ text: 'Um número de 1 a 5.', parseMode: 'plain' }];
+      }
+      data.energyLevel = n;
+      await setState(msg.channel, msg.externalId, 'checkin.notes', { data });
+      return [
+        {
+          text: 'Quer deixar alguma observação? (ou manda *pular*)',
+          parseMode: 'markdown',
+          buttons: [{ label: 'Pular', data: 'pular' }],
+        },
+      ];
+    }
+
+    case 'notes': {
+      const v = input.trim();
+      if (!['pular', 'skip', '-'].includes(v.toLowerCase())) {
+        data.notes = v.slice(0, 1000);
+      }
+
+      const referenceDate = todayInTimezone(ctx.student.timezone);
+      const dietAdherencePct = data.dietAdherencePct as number;
+      const checkin = await upsertCheckin({
+        studentId: ctx.student.id,
+        referenceDate,
+        dietAdherencePct,
+        workoutCompleted: data.workoutCompleted as boolean | null,
+        energyLevel: data.energyLevel as number,
+        notes: (data.notes as string) ?? null,
+      });
+      await clearState(msg.channel, msg.externalId);
+
+      // Eventos de domínio — falha aqui não pode derrubar o check-in que o
+      // aluno já salvou; a leitura de aderência/progresso não deve travar
+      // por causa de telemetria.
+      void recordDomainEvent({
+        eventType: 'checkin.completed',
+        aggregateType: 'checkin',
+        aggregateId: checkin.id,
+        studentId: ctx.student.id,
+        data: { referenceDate, dietAdherencePct },
+      }).catch((err) => logger.warn({ err, studentId: ctx.student.id }, 'não consegui registrar checkin.completed'));
+
+      const barrier = data.barrier as AdherenceBarrier | undefined;
+      void recordAdherenceEvent({
+        studentId: ctx.student.id,
+        referenceDate,
+        area: 'general',
+        result: dietAdherencePct >= LOW_ADHERENCE_THRESHOLD ? 'completed' : dietAdherencePct > 0 ? 'partial' : 'missed',
+        barrier: barrier ?? null,
+        note: (data.notes as string | undefined) ?? null,
+        source: 'checkin',
+      }).catch((err) => logger.warn({ err, studentId: ctx.student.id }, 'não consegui registrar adherence_event'));
+
+      // Treino só vira evento de aderência quando havia algo para cumprir —
+      // descanso planejado (null) não é falha, então não entra na leitura.
+      if (data.workoutCompleted !== null && data.workoutCompleted !== undefined) {
+        void recordAdherenceEvent({
+          studentId: ctx.student.id,
+          referenceDate,
+          area: 'training',
+          result: data.workoutCompleted ? 'completed' : 'missed',
+          barrier: !data.workoutCompleted ? (barrier ?? null) : null,
+          source: 'checkin',
+        }).catch((err) => logger.warn({ err, studentId: ctx.student.id }, 'não consegui registrar adherence_event de treino'));
+      }
+
+      // Cada check-in agenda o lembrete do dia seguinte, formando uma corrente.
+      // Falha aqui não pode derrubar o check-in que o aluno acabou de fazer.
+      void scheduleNextCheckinReminder(ctx.student.id, ctx.student.timezone, ctx.student.reminder_hour).catch((err) =>
+        logger.warn({ err, studentId: ctx.student.id }, 'não consegui agendar o lembrete'),
+      );
+
+      // Respondeu — zera o contador de lembretes adaptativos (domain/reminders.ts).
+      if (ctx.student.consecutive_missed_checkins > 0) {
+        void updateStudent(ctx.student.id, { consecutive_missed_checkins: 0 }).catch((err) =>
+          logger.warn({ err, studentId: ctx.student.id }, 'não consegui zerar o contador de lembretes'),
+        );
+      }
+
+      const checkins = await listCheckins(ctx.student.id, 30);
+      const stats = computeProgress(checkins, [], 30);
+
+      // Feedback não punitivo (cadia-refactor.md §4): reconhece o dia difícil
+      // sem culpa, e mostra que a barreira relatada teve serventia real.
+      const barrierLabel = barrier ? BARRIER_OPTIONS.find((o) => o.value === barrier)?.label : undefined;
+      const closing = dietAdherencePct >= LOW_ADHERENCE_THRESHOLD
+        ? (stats.currentStreakDays > 1 ? `🔥 ${stats.currentStreakDays} dias seguidos. Continua assim.` : 'Primeiro passo dado. Amanhã tem mais.')
+        : barrierLabel
+          ? `Anotado: "${barrierLabel}" foi o que mais pesou hoje. Isso me ajuda a ajustar seu acompanhamento — não é sobre ter sido perfeito.`
+          : 'Dias assim fazem parte. O que importa é continuar registrando.';
+
+      return [
+        {
+          text: ['✅ *Check-in registrado!*', '', closing].join('\n'),
+          parseMode: 'markdown',
+        },
+      ];
+    }
+
+    default:
+      await clearState(msg.channel, msg.externalId);
+      return [mainMenu(ctx)];
+  }
+}

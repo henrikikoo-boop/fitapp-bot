@@ -5,7 +5,6 @@ import {
   anamnesisDraftRequestSchema,
   consentRequestSchema,
   idSchema,
-  inviteRedeemResponseSchema,
   onboardingResponseSchema,
   workoutOperationRequestSchema,
   workoutOperationResponseSchema,
@@ -149,27 +148,6 @@ async function deleteAccountRoute(request: AuthenticatedRequest, reply: FastifyR
 }
 
 export function registerStudentAppRoutes(app: FastifyInstance): void {
-  app.post('/invites/:code/redeem', { preHandler: requireAuthenticated }, async (request: AuthenticatedRequest, reply) => {
-    try {
-      const { code } = z.object({ code: z.string().min(1).max(80) }).parse(request.params);
-      const operation = operationId(request);
-      const result = await db.rpc('redeem_student_invite', {
-        p_auth_user_id: request.userId,
-        p_code: code,
-        p_operation_id: operation,
-        p_request_hash: payloadHash({ code: code.trim().toUpperCase(), operationKind: 'redeem_invite' }),
-      });
-      if (result.error) throw result.error;
-      const parsed = result.data as Record<string, unknown>;
-      if (parsed.status !== 'accepted') {
-        return reply.code(400).send({ error: (parsed.error as { error?: string } | undefined)?.error ?? 'convite não aceito', code: (parsed.error as { code?: string } | undefined)?.code ?? 'invite_rejected', operationId: operation });
-      }
-      return reply.code(200).send(inviteRedeemResponseSchema.parse(parsed));
-    } catch (error) {
-      return sendStudentError(reply, error);
-    }
-  });
-
   // Remains authenticated-only, but outside requireStudent so a retry after
   // erasure returns the same idempotent result instead of a 403.
   app.register(async (api) => {

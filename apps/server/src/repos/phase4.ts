@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { db } from '../lib/db.js';
 
 export interface Phase4OperationResult {
@@ -54,4 +55,18 @@ export async function claimWebhookDelivery(input: {
   });
   if (result.error) throw result.error;
   return Boolean(result.data);
+}
+
+/** Fails startup instead of silently enabling process-local deduplication. */
+export async function assertWebhookDedupAvailable(): Promise<void> {
+  const provider = 'startup-healthcheck';
+  const externalEventId = `boot:${randomUUID()}`;
+  const result = await db.rpc('claim_webhook_delivery', {
+    p_provider: provider,
+    p_external_event_id: externalEventId,
+    p_payload_hash: payloadHash({ provider, externalEventId }),
+  });
+  if (result.error) {
+    throw new Error(`claim_webhook_delivery RPC unavailable: ${(result.error as { message?: string }).message ?? 'unknown error'}`);
+  }
 }

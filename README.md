@@ -13,10 +13,10 @@ Um único backend em Node.js alimenta os dois bots e o site ao mesmo tempo.
 Quando o coach publica uma dieta no painel, o aluno recebe no chat na hora.
 
 > **Estado atual (verificado em 2026-08-06):** produção em
-> `app.rafiqueai.com.br` com IA (`ai:true`), **Telegram** (webhook ativo) e
-> **Stripe** ativos. O **WhatsApp** ainda está fora do ar: container da
-> Evolution API rodando, mas o servidor reporta `evolution:false` — ver
-> [`docs/operacional/PLANO_ACAO.md`](docs/operacional/PLANO_ACAO.md), Fase 3.
+> `app.rafiqueai.com.br` com IA (`ai:true`), **Telegram** (webhook ativo),
+> **Stripe** e **WhatsApp** ativos (via Evolution API, `evolution:true`).
+> Detalhes operacionais em
+> [`docs/operacional/PLANO_ACAO.md`](docs/operacional/PLANO_ACAO.md).
 
 ---
 
@@ -25,6 +25,8 @@ Quando o coach publica uma dieta no painel, o aluno recebe no chat na hora.
 **Para o aluno, no chat**
 Anamnese guiada · registro de peso e medidas · check-in diário com sequência ·
 consulta de dieta e treino · resumo de progresso · fotos de progresso ·
+avaliação corporal por foto · análise de refeição por foto · segunda opinião da
+IA · mensagens de voz (transcrição Whisper) · hábitos · relatório em PDF ·
 assinatura pelo `/planos` · lembretes no fuso certo · exclusão dos próprios dados
 
 **Para o coach, no painel**
@@ -101,14 +103,14 @@ Passo a passo completo, incluindo publicação no VPS: **[docs/SETUP.md](docs/SE
 ## Comandos
 
 ```bash
-npm test          # 182 testes (43 suítes) — integração de banco com TEST_DATABASE_URL
+npm test          # 229 testes (54 suítes) — integração de banco com TEST_DATABASE_URL
 npm run typecheck # verificação de tipos em todos os workspaces
 npm run build     # build de produção
 npm run db:push   # aplica migrações pendentes
 
 node scripts/setup.mjs        # configura tudo pela API (idempotente)
 node scripts/doctor.mjs       # diagnostica cada integração
-node scripts/create-coach.mjs "Nome" email@dominio.com "Nutricionista" "CRN-3 123"
+node scripts/create-admin.mjs "Nome" email@dominio.com operations   # bootstrap da Admin API
 ```
 
 ---
@@ -142,8 +144,7 @@ Detalhes em **[docs/SEGURANCA.md](docs/SEGURANCA.md)**.
 | [docs/SEGURANCA.md](docs/SEGURANCA.md) | proteções, rotação de credenciais e LGPD |
 | [docs/comandos-aluno.md](docs/comandos-aluno.md) | comandos do bot para o aluno (Telegram/WhatsApp) |
 | [docs/comandos-coach.md](docs/comandos-coach.md) | comandos do bot para o coach/profissional |
-| [docs/ESTRUTURA_GERAL.md](docs/ESTRUTURA_GERAL.md) | estrutura geral das pastas (o que é cada uma) |
-| [docs/ESTRUTURA_PASTAS.md](docs/ESTRUTURA_PASTAS.md) | organização detalhada do repositório |
-| [docs/newfeatures.md](docs/newfeatures.md) | ideias de novas features para o bot |
+| [docs/ESTRUTURA_PASTAS.md](docs/ESTRUTURA_PASTAS.md) | estrutura geral das pastas e organização do repositório |
+| [docs/newfeatures.md](docs/newfeatures.md) | visão e backlog de features com IA |
 | [docs/operacional/PLANO_ACAO.md](docs/operacional/PLANO_ACAO.md) | plano de ação atual (bots/Stripe no ar) |
 | [docs/operacional/PLANO_SPRINTS.md](docs/operacional/PLANO_SPRINTS.md) | plano de sprints (features novas + cotas/custos IA) |

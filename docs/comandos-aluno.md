@@ -10,7 +10,7 @@ número correspondente (ex.: `1`).
 | `/menu` | Abre o menu principal: check-in, peso, medidas, avaliação por foto, dieta, treino e progresso. |
 | `/checkin` | Check-in diário: dieta, treino, energia e observações. |
 | **Voz** | Mande um áudio com qualquer comando (ex.: "checkin") — o bot transcreve e executa. |
-| `/avaliacao` | Avaliação corporal por foto (3 fotos: frente, lado e costas). 1 rodada por semana no plano Full. |
+| `/avaliacao` | Avaliação corporal por foto (4 fotos: frente, costas, lateral esquerda e lateral direita, braços abaixados). 1 rodada por semana no plano Full. |
 | `/refeicao` | Análise de refeição por foto: estima kcal e macros em faixas. Até 3 fotos por dia no plano Full. |
 | `/segundaopiniao` | Segunda opinião de IA sobre sua dieta ou treino ativo. Até 2 por mês no plano Full. |
 | `/ajustar` | Coach IA: nova proposta de dieta ou treino ajustada aos seus últimos registros (check-ins, peso e plano atual). Só vale após você aceitar. |

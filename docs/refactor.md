@@ -24,8 +24,9 @@ transformar SQLite em uma segunda fonte de verdade.
 
 - A API está concentrada em
   [`apps/server/src/api/routes.ts`](../apps/server/src/api/routes.ts).
-- Existem dois caminhos de cliente de IA, incluindo
-  [`apps/server/src/ai/client-updated.ts`](../apps/server/src/ai/client-updated.ts).
+- Existiam dois caminhos de cliente de IA (`client.ts` e
+  `client-updated.ts`); o caminho obsoleto foi **removido** na Fase 2
+  (ver §18.2) — hoje há um único [`apps/server/src/ai/client.ts`](../apps/server/src/ai/client.ts).
 - Os fluxos conversacionais estão concentrados em
   [`apps/server/src/flows/router.ts`](../apps/server/src/flows/router.ts) e
   [`apps/server/src/flows/anamnesis.ts`](../apps/server/src/flows/anamnesis.ts).
@@ -159,6 +160,11 @@ tokens, contratos e regras puras é preferível; compartilhar UI só depois de
 medir o custo de manutenção.
 
 ## 6. Estrutura de pastas-alvo
+
+> **Nota (06/08/2026):** na implementação, a pasta única `apps/mobile/` abaixo
+> foi dividida em **`apps/mobile-student/`** e **`apps/mobile-coach/`**, com o
+> núcleo compartilhado em `packages/mobile-core/` (auth, api, offline, theme,
+> componentes). O restante da estrutura-alvo segue válido.
 
 ### Aplicações
 
@@ -589,7 +595,7 @@ confirmada.
 | Fase | Trabalho concluído | Limite consciente |
 |---|---|---|
 | 0 | Inventário de apps, rotas, adapters, IA, configuração, migrations, processos e containers; matriz factual de Telegram/Evolution/Redis; baseline de testes registrado. | Jornada mobile, threat model LGPD completo, bundle IDs e backlog de produto continuam pendentes. |
-| 1 | Workspaces [`packages/contracts/`](../packages/contracts/), [`packages/domain-core/`](../packages/domain-core/) e [`packages/sdk/`](../packages/sdk/), com TypeScript, Zod, testes e fronteiras sem secrets/I/O. | `db-postgres`, `db-mobile`, `ui-tokens` e `apps/mobile` não foram criados como placeholders. |
+| 1 | Workspaces [`packages/contracts/`](../packages/contracts/), [`packages/domain-core/`](../packages/domain-core/) e [`packages/sdk/`](../packages/sdk/), com TypeScript, Zod, testes e fronteiras sem secrets/I/O. | `db-postgres`, `db-mobile`, `ui-tokens` e `apps/mobile` não foram criados como placeholders. (Depois criados como `apps/mobile-student` + `apps/mobile-coach` + `packages/mobile-core`, 04/08.) |
 | 2 | API extraída para módulos de perfil, alunos, planos, convites, billing, agenda, relatórios e financeiro, composta por [`apps/server/src/api/routes.ts`](../apps/server/src/api/routes.ts) e mantendo o prefixo `/api`; o cliente efetivo de IA continua em [`apps/server/src/ai/client.ts`](../apps/server/src/ai/client.ts) e o caminho vazio obsoleto foi removido após verificação de imports e testes; [`apps/server/src/db/drizzle/`](../apps/server/src/db/drizzle/) fornece schema/client tipados para `students` sem assumir runtime; [`apps/server/src/jobs/queue.ts`](../apps/server/src/jobs/queue.ts) e [`apps/server/src/jobs/non-critical.ts`](../apps/server/src/jobs/non-critical.ts) fornecem BullMQ/Redis opt-in, fallback desabilitado e adapter não crítico; package-lock, Docker Compose e `.env.example` foram atualizados. | Nenhuma rota foi migrada para `/v1`; Drizzle ainda não substitui o Supabase runtime nem executa migrations; BullMQ não tem worker registrado nem é inicializado no boot; Evolution continua validada somente com mocks quando credenciais/instância reais não estão disponíveis. |
 | 3 | Contratos públicos Zod em [`packages/contracts/src/index.ts`](../packages/contracts/src/index.ts) para perfil, alunos, tracking/check-in, erros, paginação, idempotência e sync; superfície aditiva `/v1` em [`apps/server/src/api/v1.ts`](../apps/server/src/api/v1.ts) para health, `/me`, leitura de alunos, tracking e check-in; SDK com métodos tipados, refresh após 401, timeout, retry seguro, `X-Operation-Id`/`X-Idempotency-Key`; o web usa `apiV1.listStudents()` em [`apps/web/app/page.tsx`](../apps/web/app/page.tsx), mantendo os demais consumidores em `/api`. | A paginação de alunos usa o repositório existente e pagina em memória nesta primeira versão; sync, mídia, notificações, planos e autenticação própria de aluno ainda não têm endpoints `/v1`; a mutation de check-in é naturalmente idempotente pela chave `(student_id, kind, reference_date)`, mas não há tabela nova de operações por decisão de não alterar migrations. |
 | 4 | Testes de contrato, Fastify e SDK cobrem schemas, superfície `/v1`, 401, refresh, retry, timeout/erro normalizado e mutation idempotente; testes existentes de domínio, Telegram e Evolution mockada permanecem verdes; autorização continua exigindo coach e ownership do aluno. | Integração real PostgreSQL/RLS concorrente, Redis/worker, auth externo, E2E web/bot/mobile e prova de idempotência transacional sob concorrência continuam pendentes. |
@@ -832,6 +838,15 @@ implementado e validado neste ambiente. Isso **não** autoriza iniciar a Fase 5:
 o gate mobile obrigatório está **FECHADO**, pois [`apps/`](../apps/) contém
 somente server e web; não existem [`apps/mobile/`](../apps/mobile/), projeto
 Expo, `app.json`, `eas.json`, builds Android/iOS ou credenciais EAS/lojas.
+
+> **Atualização (06/08/2026):** desde 04/08 o gate mobile foi **atravessado** —
+> nasceram [`apps/mobile-student/`](../apps/mobile-student/) (Ascenda — aluno) e
+> [`apps/mobile-coach/`](../apps/mobile-coach/) (Ascenda Coach), ambos Expo/RN,
+> com o núcleo compartilhado em [`packages/mobile-core/`](../packages/mobile-core/)
+> (auth + SecureStore, API client/hooks, outbox offline, theme, componentes).
+> A estrutura-alvo da §6 (um único `apps/mobile`) evoluiu para **duas apps** que
+> compartilham `mobile-core`. A publicação nas lojas segue pendente (ver
+> `docs/archive/RELEASE_READINESS.md`).
 
 #### Evidência automatizada final
 

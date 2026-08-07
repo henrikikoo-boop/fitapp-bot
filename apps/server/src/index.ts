@@ -2,8 +2,13 @@ import dns from 'node:dns';
 import { config, features, loadVaultSecrets, refreshFeatures } from './config.js';
 import { logger } from './lib/logger.js';
 import { buildServer } from './server.js';
-import { registerTelegramWebhook } from './messaging/telegram.js';
+import { closeTelegramMessageQueues, registerTelegramWebhook } from './messaging/telegram.js';
 import { startScheduler, stopScheduler } from './jobs/scheduler.js';
+import { assertWebhookDedupAvailable } from './repos/phase4.js';
+import { closeConversationLock } from './repos/conversation.js';
+import { closeServerMessageQueues } from './server.js';
+import { closeDrizzleConnection, getDrizzleConnection } from './db/drizzle/client.js';
+import { closePdfRenderer } from './lib/pdf-from-html.js';
 
 // O VPS anuncia IPv6 para Telegram, mas não possui rota IPv6 de saída.
 // Sem isto o Undici tenta IPv6 primeiro, expira e o webhook recebe 200 sem
@@ -13,6 +18,10 @@ dns.setDefaultResultOrder('ipv4first');
 async function main(): Promise<void> {
   await loadVaultSecrets();
   refreshFeatures();
+  if (config.DATABASE_URL) getDrizzleConnection();
+  if (config.NODE_ENV === 'production' || config.NODE_ENV === 'staging') {
+    await assertWebhookDedupAvailable();
+  }
   const app = await buildServer();
 
   await app.listen({ port: config.PORT, host: '0.0.0.0' });
@@ -34,6 +43,7 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'encerrando');
     stopScheduler();
     await app.close();
+    await Promise.all([closeServerMessageQueues(), closeTelegramMessageQueues(), closeConversationLock(), closeDrizzleConnection(), closePdfRenderer()]);
     process.exit(0);
   };
 

@@ -20,6 +20,7 @@ import {
   coachNotificationPreferencesSchema,
   aiDietOutputSchema,
   aiWorkoutOutputSchema,
+  aiStrategyImportSchema,
 } from './index.js';
 
 test('contracts parse the stable error and health envelopes', () => {
@@ -110,4 +111,28 @@ test('AI plan contracts reject malformed clinical outputs', () => {
   assert.equal(aiDietOutputSchema.parse({ title: 'Dieta', meals: [meal, meal, meal] }).meals.length, 3);
   assert.throws(() => aiDietOutputSchema.parse({ title: 'Dieta', meals: [] }));
   assert.throws(() => aiWorkoutOutputSchema.parse({ title: 'Treino', sessions: [{ day: 'A', focus: 'Força', exercises: [{ name: 'Agachamento', sets: 0, reps: '8' }] }] }));
+});
+
+test('strategy import contract defaults to empty/low-confidence when the model finds nothing usable', () => {
+  const empty = aiStrategyImportSchema.parse({});
+  assert.deepEqual(empty.meals, []);
+  assert.equal(empty.target_kcal, null);
+  assert.equal(empty.supplements.length, 0);
+  assert.equal(empty.extraction_confidence, 'medium');
+});
+
+test('strategy import contract accepts a full extraction and rejects a bad date', () => {
+  const meal = { name: 'Almoço', items: [{ food: 'Arroz', qty: 100, unit: 'g' }] };
+  const draft = aiStrategyImportSchema.parse({
+    title: 'Plano do nutricionista',
+    meals: [meal],
+    target_kcal: 2000,
+    water_liters: 2.5,
+    supplements: ['whey protein'],
+    professional_name: 'Dra. Ana',
+    valid_until: '2026-12-01',
+    extraction_confidence: 'high',
+  });
+  assert.equal(draft.professional_name, 'Dra. Ana');
+  assert.throws(() => aiStrategyImportSchema.parse({ valid_until: '01/12/2026' }));
 });

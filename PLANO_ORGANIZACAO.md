@@ -39,38 +39,39 @@ Tudo abaixo está **ignorado pelo git** (não está versionado), então remover 
 
 | Doc | O que corrigir |
 |---|---|
-| `README.md` | Testes 182 (não 117/134), preços reais, Evolution API, estado real dos bots/Stripe, apps mobile publicados |
-| `docs/SETUP.md` | Falta a seção "WhatsApp via Evolution API" (só `refactor.md` menciona) |
-| `docs/ESCOPO.md` | Preços e situação de cobrança (PLANO_ACAO Fase 2.8) |
-| `docs/ESTRUTURA_PASTAS.md` | Não inclui `apps/mobile-*`, `packages/`, migrações até `0021` |
-| `docs/SEGURANCA.md` | Revisar após rotação de credenciais (PLANO_ACAO Fase 6) |
+| `README.md` | ✔️ Atualizado em 06/08: testes 229/54, preços reais, Evolution API ativa, estado real dos bots/Stripe, apps mobile na estrutura, features de voz/foto/PDF |
+| `docs/SETUP.md` | ✔️ Atualizado em 06/08: seção Evolution, Stripe via `setup.mjs`, migrações 25, modelos IA reais, menu Telegram completo |
+| `docs/ESCOPO.md` | ✔️ Atualizado em 06/08: preços com `student_pro`, WhatsApp ativo, Etapa 7 (IA expandida, voz, apps móveis), pendências reais |
+| `docs/ESTRUTURA_PASTAS.md` | ✔️ Regenerado em 06/08: inclui `apps/mobile-*`, `packages/`, migrações até `0025`, sem arquivos fantasmas (absorveu `ESTRUTURA_GERAL.md`, removido) |
+| `docs/SEGURANCA.md` | 🔶 Senha em texto claro removida do working tree em 06/08; **rotação** ainda pendente (PLANO_ACAO Fase 6) |
 
 ### B.2 Manter como documentação operante (já atuais)
 
-`docs/comandos-aluno.md` (novo) · `docs/comandos-coach.md` (novo) · `docs/design-system.md` · `docs/ui-refactor-aluno.md` · `docs/ui-refactor-coach.md` · `docs/ui-refactor-web.md` · `docs/comandos.md` *(ver B.4)*
+`docs/comandos-aluno.md` (novo) · `docs/comandos-coach.md` (novo) · `docs/design-system.md` · `docs/ui-refactor-aluno.md` · `docs/ui-refactor-coach.md` · `docs/ui-refactor-web.md` · `docs/archive/comandos.md` *(ver B.4)*
 
 ### B.3 Arquivar em `docs/archive/` (histórico — não apagar, tirar do caminho)
 
 | Arquivo | Situação |
 |---|---|
-| `PLANO_EVOLUCAO_CADIA.md` (77 KB, 01/08) | Substituído pelo `PLANO_ACAO.md` |
-| `PLANO_IMPLEMENTACAO.md` | Plano velho |
-| `ENTREGA.md` | Registro de entrega datado (contém info desatualizada p.ex. "Stripe ✅ produção") |
-| `RELEASE_READINESS.md` | Checklist antigo (17 KB) |
-| `review.md` | Suplantado pelo `status.md` (04/08) |
-| `app.md` (81 KB) | Grande doc; verificar se ainda reflete a arquitetura antes de arquivar |
-| `mobile-mvp.md` | MVP definido, já executado |
-| `sprints-8-9.md`, `sprints-10-11.md`, `sprints-12-13.md` | Planejamento de sprints concluído |
-| `PLANO_COMPLETO.md` (0 B) | Vazio — apagar ou apontar para `PLANO_ACAO.md` |
+| `PLANO_EVOLUCAO_CADIA.md` (77 KB, 01/08) | ✔️ Arquivado — mantém decisões comerciais/legais únicas |
+| `PLANO_IMPLEMENTACAO.md` | ✔️ **Deletado em 06/08** (plano Docker-Whisper nunca executado) |
+| `ENTREGA.md` | ✔️ Arquivado |
+| `RELEASE_READINESS.md` | ✔️ Arquivado (referência para "não publicado") |
+| `review.md` | ✔️ Arquivado (suplantado pelo `status.md`) |
+| `app.md` (81 KB) | ✔️ **Arquivado em 06/08** (caminhos/arquitetura superados; visão de produto coberta por `design-system.md` + `ui-refactor-*.md`) |
+| `mobile-mvp.md` | ✔️ Arquivado |
+| `sprints-8-9.md`, `sprints-10-11.md`, `sprints-12-13.md` | ✔️ Arquivados |
+| `PLANO_COMPLETO.md` (0 B) | ✔️ Vazio — removido |
+| `status.md` | ✔️ **Arquivado em 06/08 como `status-2026-08-04.md`** (itens abertos absorvidos pelo `PLANO_ACAO.md`) |
 
 ### B.4 Documentação de comandos — decisão
 
-`docs/comandos.md` (atual, interno) foi substituído por **dois** documentos por público:
+`docs/archive/comandos.md` (atual, interno) foi substituído por **dois** documentos por público:
 
 - `docs/comandos-aluno.md` → para o aluno (Telegram + WhatsApp)
 - `docs/comandos-coach.md` → para o coach/profissional
 
-Após revisão, **`docs/comandos.md` pode ir para `docs/archive/`** (ele mantém o mapeamento `comando → handler estendido no código, incluindo callback ids).
+Após revisão, **`docs/archive/comandos.md`** ✔️ **arquivado em 06/08** (mantém o mapeamento `comando → handler estendido no código, incluindo callback ids).
 
 ### B.5 Uniformizar local dos planos/status
 
@@ -78,9 +79,9 @@ Após revisão, **`docs/comandos.md` pode ir para `docs/archive/`** (ele mantém
 
 ---
 
-## C. Git / versionamento (a maior pendência)
+## C. Git / versionamento ✔️ executado
 
-O repositório tem **trabalho não commitado** (tudo untracked/modificado desde o commit `32e6343`):
+O repositório tinha **trabalho não commitado** (tudo untracked/modificado desde o commit `32e6343`):
 
 - `apps/mobile-student/` e `apps/mobile-coach/` inteiros
 - `packages/` (contracts, domain-core, mobile-core, sdk)
@@ -88,7 +89,7 @@ O repositório tem **trabalho não commitado** (tudo untracked/modificado desde 
 - `src` novos: `ai/access.ts`, `api/health.ts`, `api/metrics.ts`, `api/v1.ts`, `api/routes/*`, `billing/commercial.ts`, `jobs/*`, `db/drizzle/*`
 - Docs novos (todos da pasta `docs/` criados depois de 30/07)
 
-**Ação:** `git add` seletivo (excluir segredos/artefatos), commitar em um único commit de "estado atual" — sem segredos, e atualizar `docs/ESTRUTURA_PASTAS.md` para refletir isso.
+**Executado em 06/08:** `git add` seletivo + commit de "estado atual" (commit `07f2968` e sprint commits `5b6d2a6` → `5f9102d`), sem segredos; `docs/ESTRUTURA_PASTAS.md` regenerado.
 
 ---
 

@@ -13,7 +13,7 @@ export function publishedDietPlan(plan: Plan | null) {
     target_protein_g: plan.target_protein_g,
     target_carbs_g: plan.target_carbs_g,
     target_fat_g: plan.target_fat_g,
-    published_at: plan.approved_at ?? plan.created_at,
+    published_at: plan.created_at,
   };
 }
 

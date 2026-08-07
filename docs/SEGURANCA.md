@@ -20,7 +20,7 @@ numa conversa de plataforma freelance:
 
 **Por que isso importa, sem drama:** mensagem de chat fica armazenada no servidor
 da plataforma, aparece em backup, e pode ser lida por qualquer pessoa com acesso
-àquela conta — hoje ou daqui a dois anos. A mesma senha (`D4k1sh1m3t@`) foi usada
+àquela conta — hoje ou daqui a dois anos. A mesma senha foi usada
 em VPS, Supabase e Stripe, então uma única exposição alcança os três.
 
 A chave da OpenRouter é cobrada por uso: se vazar, a conta paga pelo uso de

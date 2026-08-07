@@ -17,10 +17,8 @@ import { requireCoach, assertOwnsStudent, type AuthenticatedRequest } from './au
 import { db, unwrap, unwrapMaybe, type Coach, type Student } from '../lib/db.js';
 import { ForbiddenError, ServiceUnavailableError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
-import { listStudentsOfCoach } from '../repos/students.js';
 import { listCheckins, listMeasurements, upsertCheckin } from '../repos/tracking.js';
 import { applyCheckinOperation } from '../repos/phase4.js';
-import { findOpenInvite } from '../repos/invites.js';
 import { registerStudentAppRoutes } from './student.js';
 import { registerCoachMobileRoutes } from './routes/coach-mobile.js';
 import { registerPlanRoutes } from './routes/plans.js';
@@ -28,8 +26,23 @@ import { metrics } from '../observability/metrics.js';
 import { features } from '../config.js';
 
 const studentColumns =
-  'id, coach_id, profile, status, full_name, email, birth_date, sex, height_cm, ' +
+  'id, profile, status, full_name, email, birth_date, sex, height_cm, ' +
   'timezone, locale, terms_accepted_at, health_disclaimer_ack_at, last_seen_at, created_at';
+
+/**
+ * Alunos vinculados a um coach — usado só pelo namespace `/v1` legado do app
+ * do coach (`requireCoach`). Como `coaches`/`students.coach_id` não existem
+ * mais no schema (Fase 1/Sprint 2, remoção do fluxo profissional), essa rota
+ * fica inalcançável na prática — `requireCoach` nunca autentica ninguém.
+ * Mantido compilando de propósito em vez de reescrito: dismantle-la de
+ * verdade é trabalho do backend do app do coach, fora do escopo desta
+ * sessão (bots de Telegram/WhatsApp).
+ */
+async function listStudentsOfCoach(coachId: string): Promise<Student[]> {
+  return unwrap<Student[]>(
+    await db.from('students').select(studentColumns).eq('coach_id', coachId).order('created_at', { ascending: false }),
+  );
+}
 
 /** Only fields intended for the public API are copied from the service-role row. */
 export function toPublicStudent(student: Student, lastCheckinAt: string | null = null): PublicStudent {
@@ -418,17 +431,6 @@ export async function registerV1Routes(app: FastifyInstance): Promise<void> {
   app.register(async (studentApi) => {
     registerStudentAppRoutes(studentApi);
   }, { prefix: '/v1' });
-  /** Invite codes are bearer-like secrets; this preview intentionally returns no owner or PII. */
-  app.get('/v1/invites/:code', async (request, reply) => {
-    try {
-      const { code } = z.object({ code: z.string().min(1).max(80) }).parse(request.params);
-      const invite = await findOpenInvite(code);
-      if (!invite) return reply.code(404).send({ error: 'convite não encontrado', code: 'invite_not_found', requestId: request.id });
-      return { invite: { kind: invite.kind, expires_at: invite.expires_at } };
-    } catch (error) {
-      return sendV1Error(reply, error);
-    }
-  });
   app.register(async (api) => {
     api.addHook('preHandler', requireCoach);
     registerProfileRoute(api);

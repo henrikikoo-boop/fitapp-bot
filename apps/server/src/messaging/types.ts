@@ -17,6 +17,14 @@ export interface InboundMessage {
   providerMessageId?: string;
   receivedAt: Date;
   raw: unknown;
+  /**
+   * Rastreio ponta a ponta (stack.md §19). Preenchido pelo servidor logo após
+   * o parse do webhook, a partir do contexto ativo em lib/trace.ts — os
+   * parsers de canal (parseTelegramUpdate etc.) não precisam saber disso.
+   */
+  correlationId?: string;
+  causationId?: string | null;
+  traceparent?: string;
 }
 
 export interface ReplyButton {
@@ -36,6 +44,8 @@ export interface OutboundMessage {
   buttons?: ReplyButton[];
   /** Markdown leve; cada adapter converte para o dialeto que aceita. */
   parseMode?: 'plain' | 'markdown';
+  /** Fotos enviadas antes do texto (instruções ilustradas). URL pública ou assinada. */
+  images?: { url: string }[];
   document?: { filename: string; content: Buffer; mimeType: string };
 }
 

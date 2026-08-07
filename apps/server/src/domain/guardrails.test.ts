@@ -1,12 +1,11 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateAiEligibility, validateGeneratedDiet, validateGeneratedWorkout } from './guardrails.js';
+import { deriveSafetyMode, evaluateAiEligibility, validateGeneratedDiet, validateGeneratedWorkout } from './guardrails.js';
 import type { Anamnesis, Student } from '../lib/db.js';
 
 function makeStudent(over: Partial<Student> = {}): Student {
   return {
     id: 's1',
-    coach_id: null,
     profile: 'ai',
     status: 'active',
     full_name: 'Teste',
@@ -20,6 +19,14 @@ function makeStudent(over: Partial<Student> = {}): Student {
     health_disclaimer_ack_at: '2026-01-01T00:00:00Z',
     last_seen_at: null,
     created_at: '2026-01-01T00:00:00Z',
+    checkin_cadence: 'daily',
+    reminder_hour: 19,
+    communication_tone: 'friendly',
+    wants_weight_reminder: true,
+    wants_weekly_summary: true,
+    first_commitment: null,
+    first_weekly_summary_at: null,
+    consecutive_missed_checkins: 0,
     ...over,
   };
 }
@@ -44,6 +51,12 @@ function makeAnamnesis(over: Partial<Anamnesis> = {}): Anamnesis {
     is_pregnant_or_breastfeeding: false,
     has_eating_disorder_history: false,
     completed_at: '2026-01-02T00:00:00Z',
+    success_definition: null,
+    has_existing_plan: null,
+    existing_plan_source: null,
+    diet_attempt_duration: null,
+    meal_prep_minutes: null,
+    primary_barrier: null,
     ...over,
   };
 }
@@ -163,6 +176,56 @@ describe('evaluateAiEligibility', () => {
     const v = evaluateAiEligibility(makeStudent(), makeAnamnesis({ dietary_restrictions: ['sem histamina'] }));
     assert.equal(v.allowed, true);
     assert.ok(v.cautions.some((item) => item.includes('restriction_not_mapped')));
+  });
+});
+
+describe('safetyMode (Sprint 12)', () => {
+  test('standard: liberado e sem ressalvas', () => {
+    // answers precisa de 3+ chaves — com menos, o próprio guardrail gera a
+    // ressalva 'context_insufficient' e o caso deixa de ser standard.
+    const anamnesis = makeAnamnesis({ answers: { a: 1, b: 2, c: 3 } });
+    const v = evaluateAiEligibility(makeStudent(), anamnesis);
+    assert.deepEqual(v.cautions, []);
+    assert.equal(v.safetyMode, 'standard');
+  });
+
+  test('professional_recommended: liberado, mas com ressalva', () => {
+    const v = evaluateAiEligibility(makeStudent(), makeAnamnesis({ food_allergies: ['amendoim'] }));
+    assert.equal(v.allowed, true);
+    assert.equal(v.safetyMode, 'professional_recommended');
+  });
+
+  test('tracking_only: bloqueio de saúde, mas anamnese/termos completos', () => {
+    for (const anamnesisOverride of [
+      { is_pregnant_or_breastfeeding: true },
+      { has_eating_disorder_history: true },
+      { has_chronic_condition: true, chronic_conditions: ['diabetes tipo 2'] },
+      { takes_medication: true, medications: ['levotiroxina'] },
+      { weight_kg: 45 },
+    ] as Partial<Anamnesis>[]) {
+      const v = evaluateAiEligibility(makeStudent(), makeAnamnesis(anamnesisOverride));
+      assert.equal(v.safetyMode, 'tracking_only', JSON.stringify(anamnesisOverride));
+    }
+    assert.equal(evaluateAiEligibility(makeStudent({ birth_date: '2015-01-01' }), makeAnamnesis()).safetyMode, 'tracking_only');
+  });
+
+  test('restricted: falta base (sem anamnese, anamnese incompleta ou termos)', () => {
+    assert.equal(evaluateAiEligibility(makeStudent(), null).safetyMode, 'restricted');
+    assert.equal(evaluateAiEligibility(makeStudent(), makeAnamnesis({ completed_at: null })).safetyMode, 'restricted');
+    assert.equal(evaluateAiEligibility(makeStudent({ terms_accepted_at: null }), makeAnamnesis()).safetyMode, 'restricted');
+  });
+
+  test('restricted vence tracking_only quando os dois blocks coexistem', () => {
+    const v = evaluateAiEligibility(makeStudent({ terms_accepted_at: null }), makeAnamnesis({ is_pregnant_or_breastfeeding: true }));
+    assert.ok(v.blocks.includes('terms_not_accepted') && v.blocks.includes('pregnancy'));
+    assert.equal(v.safetyMode, 'restricted');
+  });
+
+  test('deriveSafetyMode é pura e não reavalia a anamnese', () => {
+    assert.equal(deriveSafetyMode({ blocks: [], cautions: [] }), 'standard');
+    assert.equal(deriveSafetyMode({ blocks: [], cautions: ['algo'] }), 'professional_recommended');
+    assert.equal(deriveSafetyMode({ blocks: ['extreme_bmi'], cautions: [] }), 'tracking_only');
+    assert.equal(deriveSafetyMode({ blocks: ['no_anamnesis'], cautions: [] }), 'restricted');
   });
 });
 

@@ -1,50 +1,12 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PLAN_CATALOG, TRIAL_BUDGETS } from './catalog.js';
-import { resolveEntitlements } from './entitlements.js';
-import { assertProviderEntitlement, parseBillingReservation, assertProviderQuotaMapping, BillingProviderDeniedError, BillingProviderNotConfiguredError, reserveWhisperUsage } from './ai-gate.js';
+import { parseBillingReservation, assertProviderQuotaMapping, BillingProviderDeniedError, BillingProviderNotConfiguredError, reserveWhisperUsage } from './ai-gate.js';
 import { calculateUnitCostCents, createIdempotencyKey, evaluateQuota, getMonthlyPeriod, lowestGlobalAndStudentLimit, METERING_CONTRACT } from './metering.js';
 import { applyCoupon, validateCoupon } from './coupons.js';
 
-const activeFull = { role: 'student' as const, status: 'active' as const, planCode: 'student_full' as const };
 function coupon(over: Partial<Parameters<typeof validateCoupon>[0]> = {}) {
   return { code: 'SAVE10', percentage: 10, active: true, maxRedemptions: 10, usedRedemptions: 0, stackingAllowed: false, ...over };
 }
-
-describe('catalog and entitlements', () => {
-  test('exposes required catalog prices and Full monthly budget', () => {
-    assert.equal(PLAN_CATALOG.student_starter.priceCents, 1990); assert.equal(PLAN_CATALOG.student_full.priceCents, 2990);
-    assert.equal(PLAN_CATALOG.student_pro.priceCents, 0); assert.equal(PLAN_CATALOG.professional_starter.priceCents, 4990);
-    assert.equal(PLAN_CATALOG.professional_growth.priceCents, 11990); assert.equal(PLAN_CATALOG.professional_top.priceCents, 18990);
-    assert.equal(PLAN_CATALOG.student_full.monthlyQuotas.whisper_minutes, 30);
-  });
-  test('keeps trial budget separate and requires seven-day eligible plan', () => {
-    const result = resolveEntitlements({ ...activeFull, trial: { active: true, planCode: 'student_full', startsAt: '2026-08-01T00:00:00.000Z', endsAt: '2026-08-08T00:00:00.000Z' }, now: new Date('2026-08-01T00:00:00.000Z') });
-    assert.equal(result.isTrial, true); assert.equal(result.limits.whisper_minutes, TRIAL_BUDGETS.student_full!.whisper_minutes); assert.equal(result.limits.workouts, 2);
-    const ineligible = resolveEntitlements({ ...activeFull, trial: { active: true, planCode: 'student_starter', startsAt: '2026-08-01T00:00:00.000Z', endsAt: '2026-08-08T00:00:00.000Z' }, now: new Date('2026-08-01T00:00:00.000Z') });
-    assert.equal(ineligible.isTrial, false);
-  });
-  test('rejects audience mismatch and inactive entitlement', () => {
-    const mismatch = resolveEntitlements({ role: 'professional', status: 'active', planCode: 'student_full' });
-    assert.equal(mismatch.effectiveStatus, 'inactive'); assert.equal(mismatch.canUseAi, false);
-    const expired = resolveEntitlements({ ...activeFull, status: 'expired' });
-    assert.equal(expired.effectiveStatus, 'inactive'); assert.equal(expired.canUseAi, false);
-  });
-  test('PRO never receives AI or Whisper and provider gate rejects it', () => {
-    const result = resolveEntitlements({ role: 'student', status: 'active', planCode: 'student_pro' });
-    assert.equal(result.isPro, true); assert.equal(result.canUseAi, false); assert.equal(result.canUseWhisper, false); assert.equal(result.canPurchaseDirect, false);
-    assert.throws(() => assertProviderEntitlement(result, 'ai_generation'), BillingProviderDeniedError);
-    assert.throws(() => assertProviderEntitlement(result, 'whisper'), BillingProviderDeniedError);
-  });
-  test('Full with active link receives benefit price and published content', () => {
-    const result = resolveEntitlements({ ...activeFull, proLink: { linked: true, consent: 'active', contentAccessEnabled: true } });
-    assert.equal(result.priceCents, 1990); assert.equal(result.canAccessPublishedProfessionalContent, true);
-  });
-  test('link without active consent does not open content bypass', () => {
-    const result = resolveEntitlements({ ...activeFull, proLink: { linked: true, consent: 'revoked', contentAccessEnabled: true } });
-    assert.equal(result.canAccessPublishedProfessionalContent, false); assert.equal(result.priceCents, 2990);
-  });
-});
 
 describe('metering', () => {
   test('uses Sao Paulo monthly boundary and anchored cycle', () => {
@@ -84,10 +46,6 @@ describe('coupons', () => {
 });
 
 describe('billing contract regressions', function () {
-  test('does not authorize an unbounded trial', function () {
-    const result = resolveEntitlements({ ...activeFull, trial: { active: true, planCode: 'student_full', startsAt: '2026-08-01T00:00:00.000Z', endsAt: '' }, now: new Date('2026-08-01T00:00:00.000Z') });
-    assert.equal(result.isTrial, false);
-  });
   test('rejects incoherent capability and quota mappings', function () {
     assert.throws(function () { assertProviderQuotaMapping('whisper', 'diets'); }, BillingProviderDeniedError);
     assert.throws(function () { assertProviderQuotaMapping('ai_generation', 'whisper_minutes'); }, BillingProviderDeniedError);
@@ -103,17 +61,6 @@ describe('billing contract regressions', function () {
 
 
 describe('billing catalog and RPC shape', function () {
-  test('keeps Starter and PRO without Whisper while Full Growth and TOP retain it', function () {
-    assert.equal(PLAN_CATALOG.professional_starter.capabilities.includes('whisper'), false);
-    assert.equal(PLAN_CATALOG.professional_starter.monthlyQuotas.whisper_minutes, undefined);
-    assert.equal(PLAN_CATALOG.student_pro.capabilities.includes('whisper'), false);
-    assert.equal(PLAN_CATALOG.student_full.capabilities.includes('whisper'), true);
-    assert.equal(PLAN_CATALOG.professional_growth.capabilities.includes('whisper'), true);
-    assert.equal(PLAN_CATALOG.professional_top.capabilities.includes('whisper'), true);
-    assert.notEqual(PLAN_CATALOG.student_full.monthlyQuotas.whisper_minutes, 0);
-    assert.notEqual(PLAN_CATALOG.professional_growth.monthlyQuotas.whisper_minutes, 0);
-    assert.notEqual(PLAN_CATALOG.professional_top.monthlyQuotas.whisper_minutes, 0);
-  });
   test('rejects RPC rows with missing contract fields', function () {
     const valid = { reservation_id: 'reservation-1', period_id: 'period-1', plan_code: 'student_full', is_pro: false, status: 'reserved', is_new: true, provider_result: null, reconciliation_state: 'none', units_reserved: 1 };
     assert.doesNotThrow(function () { parseBillingReservation(valid); });
@@ -124,31 +71,7 @@ describe('billing catalog and RPC shape', function () {
 });
 
 
-describe("billing catalog parity",()=>{test("covers Starter, PRO, Full, Growth and TOP Whisper parity",()=>{const expected={student_starter:[false,0],student_pro:[false,0],student_full:[true,30],professional_starter:[false,undefined],professional_growth:[true,600],professional_top:[true,1200]};for(const [code,pair] of Object.entries(expected)){const plan=PLAN_CATALOG[code as keyof typeof PLAN_CATALOG];assert.equal(plan.capabilities.includes("whisper"),pair[0],code);assert.equal(plan.monthlyQuotas.whisper_minutes,pair[1],code)}})})
-
 describe('billing photo quotas (sprint 2)', () => {
-  test('Starter and PRO have zero photo/meal/opinion quotas; Full gets the sustainable bundle', () => {
-    assert.equal(PLAN_CATALOG.student_starter.monthlyQuotas.photo_assessments, 0);
-    assert.equal(PLAN_CATALOG.student_starter.monthlyQuotas.meal_photos, 0);
-    assert.equal(PLAN_CATALOG.student_starter.monthlyQuotas.second_opinions, 0);
-    assert.equal(PLAN_CATALOG.student_pro.monthlyQuotas.photo_assessments, 0);
-    assert.equal(PLAN_CATALOG.student_full.monthlyQuotas.photo_assessments, 4);
-    assert.equal(PLAN_CATALOG.student_full.monthlyQuotas.meal_photos, 90);
-    assert.equal(PLAN_CATALOG.student_full.monthlyQuotas.second_opinions, 2);
-  });
-  test('trial keeps one photo assessment and limits meal photos', () => {
-    assert.equal(TRIAL_BUDGETS.student_full!.photo_assessments, 1);
-    assert.equal(TRIAL_BUDGETS.student_full!.meal_photos, 10);
-    assert.equal(TRIAL_BUDGETS.student_full!.second_opinions, 0);
-  });
-  test('entitlements expose the new limits to the flows', () => {
-    const result = resolveEntitlements(activeFull);
-    assert.equal(result.limits.photo_assessments, 4);
-    assert.equal(result.limits.meal_photos, 90);
-    assert.equal(result.limits.second_opinions, 2);
-    const starter = resolveEntitlements({ role: 'student', status: 'active', planCode: 'student_starter' });
-    assert.equal(starter.limits.photo_assessments, 0);
-  });
   test('provider gate maps the new quota keys under ai_generation', () => {
     assert.doesNotThrow(() => assertProviderQuotaMapping('ai_generation', 'photo_assessments'));
     assert.doesNotThrow(() => assertProviderQuotaMapping('ai_generation', 'meal_photos'));

@@ -73,6 +73,13 @@ describe('validação de respostas', () => {
     assert.equal(ok(step.parse('fat_loss')), 'fat_loss');
     fail(step.parse('ficar rico'));
   });
+
+  test('semana do ciclo aceita semanas e opção sem informação', () => {
+    const step = stepById('menstrual_cycle_week')!;
+    assert.equal(ok(step.parse('ans:3')), 3);
+    assert.equal(ok(step.parse('não sei')), null);
+    fail(step.parse('semana 8'));
+  });
 });
 
 describe('navegação entre passos', () => {
@@ -97,11 +104,16 @@ describe('navegação entre passos', () => {
 
   test('pergunta gestação para sexo feminino', () => {
     const answers: Record<string, AnswerValue> = { sex: 'female' };
-    assert.equal(nextStep(answers, 'injuries')?.id, 'is_pregnant_or_breastfeeding');
+    assert.equal(nextStep(answers, 'sex')?.id, 'menstrual_cycle_week');
+    assert.equal(nextStep({ ...answers, menstrual_cycle_week: 2 }, 'injuries')?.id, 'is_pregnant_or_breastfeeding');
   });
 
   test('devolve null ao terminar', () => {
-    assert.equal(nextStep({ sex: 'male' }, 'has_eating_disorder_history'), null);
+    assert.equal(nextStep({ sex: 'male' }, 'wants_weekly_summary'), null);
+  });
+
+  test('segue do bloco 1 (segurança) para o bloco 2 (objetivo) sem pular nada', () => {
+    assert.equal(nextStep({ sex: 'male' }, 'has_eating_disorder_history')?.id, 'success_definition');
   });
 
   test('todo passo tem id único', () => {
@@ -131,5 +143,27 @@ describe('splitAnswers', () => {
     assert.deepEqual(anamnesisColumns.food_allergies, ['amendoim']);
     // height_cm pertence ao aluno, não pode vazar para a anamnese
     assert.equal(anamnesisColumns.height_cm, undefined);
+  });
+
+  test('bloco 5 (preferências) vai para o aluno, bloco 2-4 vai para a anamnese', () => {
+    const { studentPatch, anamnesisColumns } = splitAnswers({
+      success_definition: 'Roupa X voltar a servir',
+      primary_barrier: 'lack_of_time',
+      checkin_cadence: 'weekdays',
+      reminder_hour: 8,
+      communication_tone: 'direct',
+      wants_weight_reminder: false,
+      wants_weekly_summary: true,
+    });
+
+    assert.deepEqual(studentPatch, {
+      checkin_cadence: 'weekdays',
+      reminder_hour: 8,
+      communication_tone: 'direct',
+      wants_weight_reminder: false,
+      wants_weekly_summary: true,
+    });
+    assert.equal(anamnesisColumns.success_definition, 'Roupa X voltar a servir');
+    assert.equal(anamnesisColumns.primary_barrier, 'lack_of_time');
   });
 });

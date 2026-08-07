@@ -1,4 +1,24 @@
 import type { ReplyButton } from '../messaging/types.js';
+import type { AdherenceBarrier } from '../repos/adherence.js';
+import { BARRIER_LABELS, BARRIER_VALUES } from '../domain/barriers.js';
+
+/**
+ * Catálogo único de barreiras (cadia-refactor.md §4/§8), a partir de
+ * domain/barriers.ts — a mesma lista e os mesmos rótulos servem à pergunta
+ * de onboarding (bloco 4), ao follow-up de check-in (flows/tracking.ts) e ao
+ * relatório (domain/report-data.ts).
+ */
+export const BARRIER_OPTIONS: { label: string; value: AdherenceBarrier }[] =
+  BARRIER_VALUES.map((value) => ({ label: BARRIER_LABELS[value], value }));
+
+export const BARRIER_BUTTONS: ReplyButton[] = BARRIER_OPTIONS.map((o) => ({ label: o.label, data: `ans:${o.value}` }));
+
+export function parseBarrier(raw: string): { value: AdherenceBarrier } | { error: string } {
+  const v = raw.trim().toLowerCase().replace(/^ans:/, '');
+  const match = BARRIER_OPTIONS.find((o) => o.value === v);
+  if (match) return { value: match.value };
+  return { error: 'Escolhe uma das opções.' };
+}
 
 /**
  * Questionário de anamnese, declarativo.
@@ -85,6 +105,18 @@ function parseChoice(
   };
 }
 
+function parseCycleWeek(raw: string): { value: number | null } | { error: string } {
+  const value = raw.trim().toLowerCase().replace(/^ans:/, '');
+  if (['nao sei', 'não sei', 'prefiro não informar', 'prefiro nao informar', 'irregular'].includes(value)) {
+    return { value: null };
+  }
+  const week = Number(value.replace(/\D/g, ''));
+  if (!Number.isInteger(week) || week < 1 || week > 5) {
+    return { error: 'Escolha uma semana de 1 a 5, ou toque em “Não sei / prefiro não informar”.' };
+  }
+  return { value: week };
+}
+
 export const ANAMNESIS_STEPS: AnamnesisStep[] = [
   {
     id: 'full_name',
@@ -128,6 +160,20 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
       { feminino: 'female', masculino: 'male', outro: 'other', f: 'female', m: 'male' },
       'Escolhe uma das opções, por favor.',
     ),
+  },
+  {
+    id: 'menstrual_cycle_week',
+    prompt: 'Para ajustar melhor o acompanhamento: em que semana do ciclo menstrual você está?',
+    buttons: [
+      { label: 'Semana 1', data: 'ans:1' },
+      { label: 'Semana 2', data: 'ans:2' },
+      { label: 'Semana 3', data: 'ans:3' },
+      { label: 'Semana 4', data: 'ans:4' },
+      { label: 'Semana 5', data: 'ans:5' },
+      { label: 'Não sei / prefiro não informar', data: 'ans:nao sei' },
+    ],
+    parse: parseCycleWeek,
+    skipIf: (a) => a.sex !== 'female',
   },
   {
     id: 'height_cm',
@@ -258,11 +304,144 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
   {
     id: 'has_eating_disorder_history',
     prompt:
-      'Última e mais delicada: você tem ou já teve histórico de transtorno alimentar? ' +
+      'Você tem ou já teve histórico de transtorno alimentar? ' +
       'Essa resposta fica em sigilo e serve para eu não sugerir nada que te faça mal.',
     buttons: YES_NO,
     parse: parseYesNo,
     column: 'has_eating_disorder_history',
+  },
+
+  // Bloco 2 — Objetivo (cadia-refactor.md §4). `goal` já está acima; isto é o
+  // complemento que transforma o objetivo em algo verificável em 8 semanas.
+  {
+    id: 'success_definition',
+    prompt:
+      'Perfeito. Agora pensando um pouco à frente: o que faria você considerar que ' +
+      'valeu a pena daqui a 8 semanas? Pode ser um número, uma sensação, uma roupa que ' +
+      'volta a servir — o que for real para você.',
+    hint: 'Não precisa ser perfeito, é só um norte para eu acompanhar o que importa.',
+    parse: (raw) => {
+      const text = raw.trim();
+      if (text.length < 3) return { error: 'Me conta em poucas palavras o que seria sucesso para você.' };
+      return { value: text.slice(0, 300) };
+    },
+    column: 'success_definition',
+  },
+
+  // Bloco 3 — Situação atual (cadia-refactor.md §4).
+  {
+    id: 'has_existing_plan',
+    prompt: 'Você já segue algum plano de alimentação ou treino hoje?',
+    buttons: YES_NO,
+    parse: parseYesNo,
+    column: 'has_existing_plan',
+  },
+  {
+    id: 'existing_plan_source',
+    prompt: 'Esse plano foi montado por você mesmo, por um profissional, ou veio de outro aplicativo?',
+    buttons: [
+      { label: 'Eu mesmo', data: 'ans:self' },
+      { label: 'Profissional', data: 'ans:professional' },
+      { label: 'Outro app', data: 'ans:app' },
+      { label: 'Outro', data: 'ans:other' },
+    ],
+    parse: parseChoice(
+      { 'eu mesmo': 'self', self: 'self', profissional: 'professional', professional: 'professional', 'outro app': 'app', app: 'app', outro: 'other', other: 'other' },
+      'Escolhe uma das opções.',
+    ),
+    column: 'existing_plan_source',
+    skipIf: (a) => a.has_existing_plan !== true,
+  },
+  {
+    id: 'diet_attempt_duration',
+    prompt: 'Há quanto tempo você tenta manter uma rotina de alimentação ou treino mais consistente?',
+    buttons: [
+      { label: 'Nunca tentei', data: 'ans:never' },
+      { label: 'Menos de 1 mês', data: 'ans:less_than_month' },
+      { label: '1 a 3 meses', data: 'ans:one_to_three_months' },
+      { label: '3 a 6 meses', data: 'ans:three_to_six_months' },
+      { label: 'Mais de 6 meses', data: 'ans:more_than_six_months' },
+    ],
+    parse: parseChoice(
+      {
+        never: 'never', less_than_month: 'less_than_month', one_to_three_months: 'one_to_three_months',
+        three_to_six_months: 'three_to_six_months', more_than_six_months: 'more_than_six_months',
+      },
+      'Escolhe uma das opções.',
+    ),
+    column: 'diet_attempt_duration',
+  },
+  {
+    id: 'meal_prep_minutes',
+    prompt: 'Quanto tempo por dia você tem disponível para preparar suas refeições, em minutos? (0 se não cozinha)',
+    parse: (raw) => {
+      const n = Number(raw.trim().replace(/\D/g, ''));
+      if (!Number.isInteger(n) || n < 0 || n > 240) return { error: 'Um número de 0 a 240 minutos.' };
+      return { value: n };
+    },
+    column: 'meal_prep_minutes',
+  },
+
+  // Bloco 4 — Principal barreira (cadia-refactor.md §4). Mesmo catálogo de
+  // adherence_events.barrier — a barreira declarada aqui vira o ponto de
+  // partida para o que os check-ins vão observar depois.
+  {
+    id: 'primary_barrier',
+    prompt: 'Pensando em tentativas anteriores: qual costuma ser a sua maior dificuldade para manter a rotina?',
+    buttons: BARRIER_BUTTONS,
+    parse: parseBarrier,
+    column: 'primary_barrier',
+  },
+
+  // Bloco 5 — Preferências de acompanhamento (cadia-refactor.md §4). Estes
+  // não têm `column`: não são fato pontual da anamnese, são estado vivo do
+  // aluno — `splitAnswers` os roteia para `students`, não para `anamneses`.
+  {
+    id: 'checkin_cadence',
+    prompt: 'Com que frequência você quer fazer check-in comigo?',
+    buttons: [
+      { label: 'Todo dia', data: 'ans:daily' },
+      { label: 'Dias de semana', data: 'ans:weekdays' },
+      { label: 'Só algumas vezes', data: 'ans:few_times_week' },
+    ],
+    parse: parseChoice(
+      { daily: 'daily', 'todo dia': 'daily', weekdays: 'weekdays', 'dias de semana': 'weekdays', few_times_week: 'few_times_week' },
+      'Escolhe uma das opções.',
+    ),
+  },
+  {
+    id: 'reminder_hour',
+    prompt: 'Que horário costuma ser melhor para eu te lembrar? (0 a 23, ex: 19 para 19h)',
+    parse: (raw) => {
+      const n = Number(raw.trim().replace(/\D/g, ''));
+      if (!Number.isInteger(n) || n < 0 || n > 23) return { error: 'Um horário de 0 a 23.' };
+      return { value: n };
+    },
+  },
+  {
+    id: 'communication_tone',
+    prompt: 'Como você prefere que eu fale com você no dia a dia?',
+    buttons: [
+      { label: 'Direto e objetivo', data: 'ans:direct' },
+      { label: 'Amigável', data: 'ans:friendly' },
+      { label: 'Motivacional', data: 'ans:motivational' },
+    ],
+    parse: parseChoice(
+      { direct: 'direct', direto: 'direct', friendly: 'friendly', amigavel: 'friendly', amigável: 'friendly', motivational: 'motivational', motivacional: 'motivational' },
+      'Escolhe uma das opções.',
+    ),
+  },
+  {
+    id: 'wants_weight_reminder',
+    prompt: 'Quer que eu te lembre periodicamente de registrar o peso?',
+    buttons: YES_NO,
+    parse: parseYesNo,
+  },
+  {
+    id: 'wants_weekly_summary',
+    prompt: 'E um resumo semanal do seu progresso — quer receber?',
+    buttons: YES_NO,
+    parse: parseYesNo,
   },
 ];
 
@@ -302,7 +481,11 @@ export function splitAnswers(answers: Record<string, AnswerValue>): {
   anamnesisColumns: Record<string, AnswerValue>;
   raw: Record<string, AnswerValue>;
 } {
-  const STUDENT_FIELDS = new Set(['full_name', 'birth_date', 'sex', 'height_cm']);
+  const STUDENT_FIELDS = new Set([
+    'full_name', 'birth_date', 'sex', 'height_cm',
+    // Bloco 5: preferências vivas do aluno, não fato pontual da anamnese.
+    'checkin_cadence', 'reminder_hour', 'communication_tone', 'wants_weight_reminder', 'wants_weekly_summary',
+  ]);
   const studentPatch: Record<string, AnswerValue> = {};
   const anamnesisColumns: Record<string, AnswerValue> = {};
 

@@ -1,5 +1,6 @@
 import pino from 'pino';
 import { config, isProd } from '../config.js';
+import { getTraceContext } from './trace.js';
 
 /**
  * Campos que nunca podem chegar ao log. Tokens de bot e chaves de API vazam
@@ -52,6 +53,15 @@ export const logger = pino({
   level: config.LOG_LEVEL,
   redact: { paths: REDACT_PATHS, censor: '[redigido]' },
   serializers: { err: serializeOperationalError, error: serializeOperationalError },
+  // Anexa correlationId/traceId/spanId a toda linha de log emitida dentro de
+  // um contexto rastreado (lib/trace.ts) — sem precisar passar esses campos
+  // em cada chamada de `logger.*` espalhada pelo código (stack.md §19).
+  mixin() {
+    const ctx = getTraceContext();
+    return ctx
+      ? { correlationId: ctx.correlationId, causationId: ctx.causationId, traceId: ctx.traceId, spanId: ctx.spanId }
+      : {};
+  },
   transport: isProd ? undefined : { target: 'pino-pretty', options: { colorize: true } },
 });
 

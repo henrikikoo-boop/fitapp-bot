@@ -15,6 +15,15 @@ para suportá-las e a **stack de IA** recomendada.
 
 # Parte A — Funcionalidades
 
+> **Status de implementação (06/08/2026).** Entregue nos Sprints 1–7:
+> **1. Avaliação corporal por foto** (`/avaliacao`), **2. Refeição por foto**
+> (`/refeicao`), **4. Coach IA** (`/ajustar`), **6. Relatório em PDF**
+> (`/relatorio`) e **8. Hábitos** (`/habitos`), além de **voz** (Whisper via
+> OpenRouter `openai/whisper-1`) e segunda opinião (`/segundaopiniao`).
+> As seções abaixo descrevem o desenho completo; o que já existe está marcado.
+> Ainda **em backlog**: 3 (PDFs com visual de treino/dieta), 5 (plano
+> adaptativo) e 7 (gamificação/liga).
+
 ## 1. Avaliação corporal por foto + medidas + dobras (IA)
 
 **Fluxo:** foto de frente/perfil + medidas antropométricas + dobras cutâneas → a
@@ -25,16 +34,18 @@ objetivo do aluno.
 
 **Já existe:** output de medidas, Pollock 7 (`domain/skinfolds.ts`), bucket
 `progress-photos` com URLs assinadas, `generateDietPlan`/`generateWorkoutPlan`
-com guardrails e disclaimer.
+com guardrails e disclaimer. **Entregue em produção:** `/avaliacao` com
+avaliação por foto, cotas (`photo_assessments`) e aprovação do profissional
+(`ai/assessment.ts`, migração `0023`).
 
 **Gaps técnicos:**
 
 | Gap | Onde |
 |---|---|
-| Cliente de IA é só texto (`content: string`, sem `image_url`) | `apps/server/src/ai/client.ts` |
-| Confirmar suporte a imagem no modelo (`AI_MODEL`, hoje `gpt-5.6-luna`) | `.env` / `openrouter-config.ts` |
-| Avaliação estruturada (novo `purpose` em `ai_generations`) | `schemas.ts` + `prompts.ts` |
-| Foto atrelada à avaliação, não só "foto de progresso" | `repos/media.ts` + migração |
+| ~~Cliente de IA é só texto~~ — resolvido: cliente multimodal (`image_url`) com `AI_PHOTO_MODEL=openai/gpt-4o-mini` | `apps/server/src/ai/client.ts` |
+| ~~Confirmar suporte a imagem no modelo~~ — resolvido com o modelo de visão dedicado | `.env` / `openrouter-config.ts` |
+| ~~Avaliação estruturada~~ — resolvido (`ai/assessment.ts`, purpose em `ai_generations`) | `schemas.ts` + `prompts.ts` |
+| ~~Foto atrelada à avaliação~~ — resolvido (migração `0023`) | `repos/media.ts` + migração |
 
 Sempre com o aviso "não substitui o profissional" (já existe `AI_DISCLAIMER`).
 
@@ -124,6 +135,10 @@ confirmar apenas pela fotografia", "considere avaliação presencial"*.
 
 ## 2. Refeição por foto + IA
 
+> **Entregue** em produção como `/refeicao` (`ai/meal.ts`, migração `0024`):
+> faixas de kcal/macros com cotas diárias e revisão. O desenho abaixo é a
+> referência do mecanismo.
+
 O aluno fotografa o prato e a IA estima faixas de kcal/macros. Nunca retornar
 precisão falsa — preferir *"Estimativa visual: 550–750 kcal"*.
 
@@ -173,9 +188,9 @@ limites, normaliza unidades, verifica inconsistências e produz as faixas.
 
 ## 3. Planos em PDF com visual
 
-`OutboundMessage` já aceita `document: { filename, content: Buffer }`, mas
-**nenhum adapter envia documento hoje** — precisa implementar `sendDocument` no
-`telegram.ts` e na Evolution.
+`OutboundMessage` aceita `document: { filename, content: Buffer }` e os
+adapters já enviam documentos (Telegram `sendDocument` implementado; relatório
+`/relatorio` em PDF entregue com `domain/pdf-report.ts`).
 
 Versões com valor de assinatura:
 
@@ -197,6 +212,11 @@ ilustrações próprias, banco licenciado ou catálogo pequeno + fallback textua
 ---
 
 ## 4. Coach IA com contexto
+
+> **Entregue** em produção como `/ajustar` (Coach IA): nova proposta de dieta ou
+> treino ajustada aos últimos registros, aceite explícito do aluno, aprovação do
+> profissional quando aplicável (`ai/adaptation.ts`). O desenho abaixo segue
+> como referência do mecanismo.
 
 Não enviar todo o histórico ao modelo: montar um `ContextAssembler` que
 seleciona apenas o relevante.
@@ -259,6 +279,9 @@ o anterior continua disponível para auditoria.
 
 ## 6. Relatório mensal de progresso (PDF)
 
+> **Entregue** em produção como `/relatorio` (`domain/pdf-report.ts`), com
+> snapshot, métricas determinísticas e resumo IA.
+
 **Conteúdo:** identificação, período, resumo de aderência, evolução de peso e
 medidas, gráficos (com legenda/unidade), comparação fotográfica autorizada,
 consistência de treino e alimentar, conquistas, resumo da IA, observações do
@@ -293,6 +316,9 @@ explícita.
 ---
 
 ## 8. Hábitos de vida e metas com timeline
+
+> **Entregue (parcial):** `/habitos` mostra as sequências de check-in, treino e
+> água. As metas com timeline e tipos customizados seguem no backlog.
 
 **Hábitos flexíveis** (sem uma coluna por hábito):
 
@@ -377,11 +403,11 @@ export interface ChannelCapabilities {
 
 ### 9.4 A IA é modelada como texto, não multimodal
 
-Evoluir `content: string` para `AIInputPart[]` (`text | image | file`) + saída
-validada por JSON Schema. **Atenção ao `gpt-5.6-luna`**: não presumir que
-"GPT aceita imagem" — criar catálogo de capacidades (`vision`, `structuredOutput`,
-`audioInput`) e **probe real no boot/doctor** que desabilita a feature se o
-modelo não suporta visão.
+> **Evoluído:** `content` aceita `image_url` (cliente multimodal em
+> `ai/client.ts`), com modelo de visão dedicado (`AI_PHOTO_MODEL=openai/gpt-4o-mini`)
+> e saída validada por JSON Schema. Recomendado ainda: catálogo de capacidades
+> (`vision`, `structuredOutput`, `audioInput`) com probe real no boot/doctor que
+> desabilita a feature se o modelo não suportar visão.
 
 ### 9.5 Falta um domínio de mídia
 
@@ -521,18 +547,18 @@ chamam messaging.
 
 ## 16. Ordem de execução revisada e backlog
 
-| Ordem | Entrega | Esforço |
-|---|---|---|
-| 1 | Contratos multimodais + mídia + capabilities do modelo | M |
-| 2 | Refeição por foto | M |
-| 3 | Mensageria para documentos | M |
-| 4 | PDF de treino | M |
-| 5 | Avaliação corporal (foto + medidas) | M/G |
-| 6 | Coach IA com contexto | M |
-| 7 | Relatório semanal + hábitos | M |
-| 8 | Relatório mensal PDF | G |
-| 9 | Gamificação | M |
-| 10 | Plano adaptativo | G |
+| Ordem | Entrega | Esforço | Status |
+|---|---|---|---|
+| 1 | Contratos multimodais + mídia + capabilities do modelo | M | ✅ entregue |
+| 2 | Refeição por foto | M | ✅ entregue (`/refeicao`) |
+| 3 | Mensageria para documentos | M | ✅ entregue (`sendDocument`) |
+| 4 | PDF de treino | M | ⏳ backlog |
+| 5 | Avaliação corporal (foto + medidas) | M/G | ✅ entregue (`/avaliacao`) |
+| 6 | Coach IA com contexto | M | ✅ entregue (`/ajustar`) |
+| 7 | Relatório semanal + hábitos | M | 🔶 hábitos entregues; semanal em backlog |
+| 8 | Relatório mensal PDF | G | ✅ entregue (`/relatorio`) |
+| 9 | Gamificação | M | ⏳ backlog |
+| 10 | Plano adaptativo | G | ⏳ backlog |
 
 **Backlog por épico** (extrato): Épico A (Multimodal) `AI-001…008`; Épico B
 (Mídia) `MED-001…008`; Épico C (Mensageria) `MSG-001…008`; Épico D (Documentos)
@@ -559,8 +585,10 @@ Aplicação → AI Gateway interno → Router por finalidade → OpenRouter
           → modelo primário + fallback de modelo + fallback de provedor
 ```
 
-Gerir **um único `AI_MODEL=gpt-5.6-luna` não é suficiente** — o produto tem
-finalidades distintas. Config por purpose:
+Gerir **um único `AI_MODEL` não é suficiente** — o produto tem
+finalidades distintas. Hoje o repo separa três: `AI_MODEL` (texto,
+`tencent/hy3-preview`), `AI_FALLBACK_MODEL` (`deepseek/deepseek-v4-pro`) e
+`AI_PHOTO_MODEL` (visão, `openai/gpt-4o-mini`). Config por purpose (evolução):
 
 ```ts
 export const AI_PURPOSE_CONFIG = {
@@ -701,9 +729,11 @@ AIPurpose + schema versionado + policy de segurança + routing config + evaluati
 
 ## 26. Viabilidade financeira da avaliação por foto (GAP)
 
-> ✅ **Olhar atento:** avaliação de fotos pode ser **gap financeiro** —
-> dependendo do volume, custo/uso de tokens pode crescer rápido. Ver a
-> **planilha de custos de IAs por fim** na sessão abaixo (A).
+> ✅ **Monitorado em produção:** avaliação de fotos tem **gap financeiro**
+> potencial — custo/uso de tokens cresce com o volume. Hoje a cotação antes da
+> chamada é feita como `gpt-4o-mini` (pecando para o cuidado) e o custo real
+> aparece no painel `/finance/ai-costs`. Ver a **planilha de custos de IAs por
+> fim** na seção abaixo (A).
 
 ---
 
@@ -729,7 +759,8 @@ shipar qualquer roteamento fixo.
 
 > **Cache** reduz input em ~90% (leitura de prompt repetido a $0.30/M no Sonnet).
 > Names GPT-5.x do texto (`gpt-5.4-mini` etc.) são aspiracionais: esperar o snapshot
-> real em `openrouter.ai/models` — hoje o repo usa `openai/gpt-5.6-luna` (.env).
+> real em `openrouter.ai/models` — o repo hoje usa `tencent/hy3-preview`
+> (texto), `deepseek/deepseek-v4-pro` (fallback) e `openai/gpt-4o-mini` (visão).
 
 ## Modelos `:free` (gratuitos, com visão) — OpenRouter
 

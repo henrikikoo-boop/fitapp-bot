@@ -1,4 +1,4 @@
-import { boolean, date, integer, jsonb, numeric, pgEnum, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, date, integer, jsonb, numeric, pgEnum, pgTable, smallint, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 /**
  * Typed read foundation for the existing `students` table.
@@ -6,14 +6,13 @@ import { boolean, date, integer, jsonb, numeric, pgEnum, pgTable, text, timestam
  * This is intentionally additive: Supabase remains the active runtime client
  * and db/migrations/*.sql remains the authoritative schema history.
  */
-export const studentProfile = pgEnum('student_profile', ['basic', 'ai', 'coached']);
+export const studentProfile = pgEnum('student_profile', ['basic', 'ai']);
 export const studentStatus = pgEnum('student_status', ['pending_anamnesis', 'active', 'paused', 'churned']);
 export const biologicalSex = pgEnum('biological_sex', ['female', 'male', 'other']);
 
 export const students = pgTable('students', {
   id: uuid('id').defaultRandom().primaryKey(),
   authUserId: uuid('auth_user_id'),
-  coachId: uuid('coach_id'),
   profile: studentProfile('profile').notNull(),
   status: studentStatus('status').notNull().default('pending_anamnesis'),
   fullName: text('full_name'),
@@ -28,10 +27,17 @@ export const students = pgTable('students', {
   privacyConsentAt: timestamp('privacy_consent_at', { withTimezone: true, mode: 'string' }),
   dataProcessingConsentAt: timestamp('data_processing_consent_at', { withTimezone: true, mode: 'string' }),
   communicationsConsentAt: timestamp('communications_consent_at', { withTimezone: true, mode: 'string' }),
-  invitedByCoachAt: timestamp('invited_by_coach_at', { withTimezone: true, mode: 'string' }),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true, mode: 'string' }),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  checkinCadence: text('checkin_cadence').notNull().default('daily'),
+  reminderHour: smallint('reminder_hour').notNull().default(19),
+  communicationTone: text('communication_tone').notNull().default('friendly'),
+  wantsWeightReminder: boolean('wants_weight_reminder').notNull().default(true),
+  wantsWeeklySummary: boolean('wants_weekly_summary').notNull().default(true),
+  firstCommitment: text('first_commitment'),
+  firstWeeklySummaryAt: date('first_weekly_summary_at', { mode: 'string' }),
+  consecutiveMissedCheckins: integer('consecutive_missed_checkins').notNull().default(0),
 });
 
 export type StudentRow = typeof students.$inferSelect;

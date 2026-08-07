@@ -120,6 +120,43 @@ if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
 }
 
 // -----------------------------------------------------------------------------
+// 2b. Storage (importação de estratégia — Fase 6)
+// -----------------------------------------------------------------------------
+
+head('2b. Storage — importação de estratégia');
+
+if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+  warn('Supabase não configurado; importação de estratégia ficará indisponível');
+} else if (DRY) {
+  skip('criaria o bucket privado "strategy-imports"');
+} else {
+  const { createClient } = await import('@supabase/supabase-js');
+  const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false },
+  });
+
+  const { data: buckets } = await sb.storage.listBuckets();
+  const exists = buckets?.some((b) => b.name === 'strategy-imports');
+
+  if (exists) {
+    ok('bucket "strategy-imports" já existe');
+  } else {
+    // Privado: o plano importado pode ter nome de profissional e dados de saúde.
+    const { error } = await sb.storage.createBucket('strategy-imports', {
+      public: false,
+      fileSizeLimit: 12 * 1024 * 1024,
+      allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf'],
+    });
+    if (error) {
+      fail(`bucket: ${error.message}`);
+      problems++;
+    } else {
+      ok('bucket privado "strategy-imports" criado');
+    }
+  }
+}
+
+// -----------------------------------------------------------------------------
 // 3. Stripe — produtos, preços e webhook
 // -----------------------------------------------------------------------------
 

@@ -16,6 +16,8 @@ Um único sistema central alimenta as três pontas ao mesmo tempo:
    WhatsApp ───────▶│  (alunos, dietas,    │        (Supabase)
                     │  treinos, cobranças) │
    Painel web ─────▶│                      │──────▶ IA (OpenRouter)
+   App aluno ──────▶│                      │
+   App coach ──────▶│                      │
                     └──────────────────────┘
                                 │
                                 └──────────▶ Stripe (pagamentos)
@@ -41,7 +43,7 @@ O alicerce sobre o qual todo o resto é construído.
 | Ambiente de testes que sobe com um comando | ✅ |
 | Instalação automatizada por script (setup + doctor) | ✅ |
 | Criação do primeiro coach por um comando só | ✅ |
-| 182 testes automatizados (43 suítes), incluindo integração com banco real | ✅ |
+| 229 testes automatizados (54 suítes), incluindo integração com banco real | ✅ |
 
 **Como conferir:** `npm test` — a suíte valida regras de segurança da IA,
 cálculos nutricionais, validação de respostas, agendamento por fuso horário e
@@ -148,6 +150,7 @@ Valores atuais do catálogo (em `apps/server/src/billing/catalog.ts`):
 |---|---|---|
 | Aluno Starter | R$ 19,90/mês | aluno avulso, sem IA |
 | Aluno Full | R$ 29,90/mês | aluno avulso com IA (7 dias grátis) |
+| Aluno PRO | R$ 0 (legado) | aluno com professor — sem IA; mantido por compatibilidade |
 | Profissional Starter | R$ 49,90/mês | coach com 10 gerações de IA por aluno |
 | Profissional Growth | R$ 119,90/mês | coach com mais limites (600 min áudio) |
 | Profissional TOP | R$ 189,90/mês | coach completo (7 dias grátis) |
@@ -158,24 +161,43 @@ Valores atuais do catálogo (em `apps/server/src/billing/catalog.ts`):
 
 ---
 
-### Etapa 6 — Segunda plataforma e entrega 🟡 em produção parcial
+### Etapa 6 — Segunda plataforma e entrega ✅ no ar
 
 | Entregável | Situação |
 |---|---|
 | Bot no Telegram | ✅ **no ar** (webhook ativo em produção) |
 | Bot no WhatsApp (API oficial da Meta) | ✅ código pronto |
-| WhatsApp via Evolution API (Docker) | 🔶 container de pé, servidor ainda com `evolution:false` |
+| WhatsApp via Evolution API (Docker) | ✅ **no ar** (`evolution:true` verificado em 06/08) |
 | Validação de assinatura dos webhooks | ✅ |
 | Tratamento da janela de 24h do WhatsApp | ✅ |
 | Publicação em servidor com HTTPS automático | ✅ (`app.rafiqueai.com.br`) |
 | Manuals de uso (aluno e coach) | ✅ `docs/comandos-aluno.md` e `docs/comandos-coach.md` |
-| **Ativação do WhatsApp com número real** | 🔶 pendente (Meta: aprovação; Evolution: ativar no servidor) |
 
-O WhatsApp está implementado nos dois caminhos (Meta e Evolution). A ativação
-com número real é a pendência que resta — a Meta depende da aprovação da conta
-Business; a Evolution (sem aprovação) só precisa ser ligada no servidor
-(`docs/operacional/PLANO_ACAO.md`, Fase 3). O código de regras de negócio é o
-mesmo para os dois; só o "tradutor" de cada plataforma muda.
+O WhatsApp está implementado nos dois caminhos (Meta e Evolution) e **ativo**
+via Evolution API. O caminho oficial da Meta continua disponível para o futuro
+(trocar `WHATSAPP_PROVIDER` e preencher as credenciais da Meta). O código de
+regras de negócio é o mesmo para os dois; só o "tradutor" de cada plataforma
+muda.
+
+---
+
+### Etapa 7 — IA expandida, voz e apps móveis ✅ concluída (núcleo)
+
+| Entregável | Situação |
+|---|---|
+| Avaliação corporal por foto (`/avaliacao`) | ✅ |
+| Análise de refeição por foto (`/refeicao`) | ✅ |
+| Segunda opinião da IA sobre o plano (`/segundaopiniao`) | ✅ |
+| Ajuste de plano por conversa (`/ajustar`) | ✅ |
+| Hábitos e sequências (`/habitos`) | ✅ |
+| Relatório em PDF (`/relatorio`) | ✅ |
+| Mensagens de voz transcritas com Whisper (OpenRouter `openai/whisper-1`) | ✅ |
+| App móvel do aluno (Ascenda, Expo) | ✅ núcleo entregue |
+| App móvel do coach (Ascenda Coach, Expo) | ✅ núcleo entregue |
+| Painel web: custos de IA, revisão de rascunhos, agenda e inbox | ✅ |
+
+Os apps móveis não estão publicados nas lojas ainda (ver
+`docs/archive/RELEASE_READINESS.md`); o produto opera hoje pelos bots e painel.
 
 ---
 
@@ -189,7 +211,8 @@ mesmo para os dois; só o "tradutor" de cada plataforma muda.
 | Chave de IA (OpenRouter) | pago por uso, ~US$ 5/mês no início | ✅ você tem |
 | Stripe verificado | taxa por transação | ✅ você tem |
 | Domínio | ~R$ 40/ano | ✅ `app.rafiqueai.com.br` ativo |
-| WhatsApp Business API | por conversa | pendente (aprovação Meta) |
+| WhatsApp via Evolution API (Docker) | grátis | ✅ ativo |
+| WhatsApp Business API (Meta) | por conversa | opcional (aprovação Meta) |
 
 **Sobre o Vercel:** não é mais necessário. O painel roda no próprio VPS junto
 com o resto do sistema, com HTTPS automático. Isso resolve a limitação de plano
@@ -200,19 +223,17 @@ para dar problema, e uma conta a menos para pagar.
 
 ## O que ainda falta para entrar no ar
 
-O sistema já está **no ar** em `app.rafiqueai.com.br`: Telegram, IA (OpenRouter)
-e Stripe ativos. Restam as pendências do
+O sistema está **no ar** em `app.rafiqueai.com.br`: Telegram, WhatsApp
+(Evolution), IA (OpenRouter) e Stripe ativos. Restam as pendências do
 [`docs/operacional/PLANO_ACAO.md`](docs/operacional/PLANO_ACAO.md):
 
-1. **Ativar o WhatsApp** (Evolution primeiro — sem depender da Meta): ajustar o
-   servidor para `evolution:true` e testar ida e volta; depois, se quiser o
-   canal oficial, credenciais da Meta.
-2. **Unificar o catálogo de planos** entre o bot (`products`) e o painel
+1. **Unificar o catálogo de planos** entre o bot (`products`) e o painel
    (`billing_plans`) — Fase 2.8.
-3. **Rotacionar credenciais** trocadas em texto aberto (token do Telegram,
+2. **Rotacionar credenciais** trocadas em texto aberto (token do Telegram,
    chaves Stripe/OpenRouter, service role) — Fase 6.
-4. **Completar o commit do estado atual** do repositório (apps mobile,
-   packages e migrações novas).
+3. **Testes com número real de WhatsApp** (Meta) quando aprovado.
+4. **Publicação dos apps móveis** nas lojas (EAS) — planejado, não bloqueia o
+   uso pelos bots/painel.
 
 O `setup.mjs` e o `doctor.mjs` continuam sendo os atalhos para configurar e
 diagnosticar qualquer integração.

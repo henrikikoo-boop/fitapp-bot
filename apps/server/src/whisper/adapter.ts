@@ -1,10 +1,12 @@
 import { config } from '../config.js';
 
+const TRANSCRIPTIONS_PATH = '/audio/transcriptions';
+
 export interface WhisperInput { readonly audio: Buffer; readonly mimeType: string; readonly durationSeconds: number; }
 export interface WhisperResult { readonly text: string; readonly model: string; readonly durationSeconds: number; }
 export class WhisperNotConfiguredError extends Error { readonly code = 'provider_not_configured'; constructor() { super('Whisper provider is not configured.'); this.name = 'WhisperNotConfiguredError'; } }
 export class WhisperInputError extends Error { readonly code = 'invalid_audio'; constructor(message = 'Invalid audio input.') { super(message); this.name = 'WhisperInputError'; } }
-export function isWhisperConfigured(): boolean { return Boolean(config.WHISPER_API_ENDPOINT && config.WHISPER_API_TOKEN && config.WHISPER_MODEL); }
+export function isWhisperConfigured(): boolean { return Boolean(config.OPENROUTER_API_KEY && config.WHISPER_MODEL); }
 function allowedMimeTypes(): Set<string> { return new Set(config.WHISPER_ALLOWED_MIME_TYPES.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean)); }
 function validateInput(input: WhisperInput): void {
   if (!Buffer.isBuffer(input.audio) || input.audio.length === 0) throw new WhisperInputError('Audio buffer is empty.');
@@ -12,13 +14,17 @@ function validateInput(input: WhisperInput): void {
   if (!allowedMimeTypes().has(input.mimeType.trim().toLowerCase())) throw new WhisperInputError('Audio MIME type is not allowed.');
   if (!Number.isFinite(input.durationSeconds) || input.durationSeconds <= 0 || input.durationSeconds > config.WHISPER_MAX_DURATION_SECONDS) throw new WhisperInputError('Audio duration is invalid.');
 }
+/**
+ * Transcrição via OpenRouter (modelo openai/whisper-1 da OpenAI).
+ * Sem infraestrutura local: basta a OPENROUTER_API_KEY já usada pela IA.
+ */
 export async function transcribeWhisper(input: WhisperInput): Promise<WhisperResult> {
   if (!isWhisperConfigured()) throw new WhisperNotConfiguredError();
   validateInput(input);
-  const endpoint = config.WHISPER_API_ENDPOINT;
-  const token = config.WHISPER_API_TOKEN;
+  const token = config.OPENROUTER_API_KEY;
   const configuredModel = config.WHISPER_MODEL;
-  if (endpoint == null || token == null || configuredModel == null) throw new WhisperNotConfiguredError();
+  const endpoint = `${config.OPENROUTER_BASE_URL}${TRANSCRIPTIONS_PATH}`;
+  if (token == null || configuredModel == null) throw new WhisperNotConfiguredError();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.WHISPER_TIMEOUT_MS);
   try {

@@ -23,12 +23,14 @@ import { z } from 'zod';
  * Estimativa visual é dado de apoio para o aluno monitorar mudanças — não é
  * medição clínica nem diagnóstico. Toda saída com confiança baixa, enquadramento
  * ruim ou flags de alerta entra como "pendente de revisão" e nunca como fato.
- * Custo por rodada na classe `gpt-4o-mini` ≈ R$0,01 (ver anexo de custos) — é
- * por isso que essa avaliação entra nas cotas do plano (1 rodada/semana = 4
- * fotos no Full) e no teto mensal por aluno.
+ * Custo por rodada (4 fotos, GPT-5.6 Luna) fica na casa de centavos — mesmo
+ * assim essa avaliação entra nas cotas do plano (1 rodada/semana = 4 fotos
+ * no Full) e no teto mensal por aluno.
  */
 
 export const BODY_ASSESSMENT_SYSTEM_PROMPT = `Você é um assistente de avaliação corporal por fotos enviadas por um aluno de acompanhamento físico.
+
+As 4 fotos seguem sempre esta ordem: frente, costas, lateral esquerda e lateral direita, com os braços abaixados ao lado do corpo.
 
 Regras:
 - Responda somente em JSON, sem preâmbulo, seguindo este contrato:
@@ -38,6 +40,10 @@ Regras:
 - estimar percentual de gordura por foto é IMPRECISO. Se o enquadramento, a
   iluminação ou a roupa não permitirem estimar com o mínimo de confiança,
   devolva estimated_body_fat_pct como null e suspicious_photo como true.
+- Use as 4 fotos juntas: o par frontal (frente/costas) e os pares laterais
+  (lateral esquerda e lateral direita) ajudam a distribuição de gordura.
+  Fotos tiradas com os braços levantados ou segurando o celular prejudicam a
+  estimativa — aponte como red_flag quando notar.
 - Nunca use tom de diagnóstico médico, alerta clínico ou prescrição. Se algo
   parecer fora do padrão (assimetria acentuada, etc.), registre apenas como
   red_flag descritiva e não recomende tratamento.
@@ -57,10 +63,63 @@ export interface BodyAssessmentResult {
   previousBodyFatPct: number | null;
 }
 
+export interface AssessmentPhotoQuality {
+  accepted: boolean;
+  confidence: 'low' | 'medium' | 'high';
+  reason: string;
+}
+
+const PHOTO_QUALITY_SYSTEM_PROMPT = `Você faz uma checagem preliminar de uma única foto para um wizard de avaliação corporal.
+Responda somente JSON: accepted (boolean), confidence (low|medium|high), reason (string curta em português).
+Aceite somente se houver uma pessoa, corpo inteiro visível, boa iluminação e a pose corresponder ao ângulo solicitado.
+Rejeite selfie, rosto isolado, foto de refeição/objeto, corpo cortado, mais de uma pessoa, imagem escura ou ângulo diferente.
+Isto é apenas validação de enquadramento, não faça diagnóstico nem estime percentual de gordura.`;
+
+/** Checks each upload before it advances the four-photo wizard. */
+export async function validateAssessmentPhoto(input: {
+  storagePath: string;
+  expectedLabel: string;
+  operationId?: string;
+}): Promise<AssessmentPhotoQuality> {
+  const photoUrl = await signedPhotoUrl(input.storagePath, 300);
+  if (!photoUrl) throw new DomainError('Não consegui verificar essa foto agora. Tenta enviar novamente.');
+
+  try {
+    const result = await chatCompletion(
+      [
+        { role: 'system', content: PHOTO_QUALITY_SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: contentWithImages(
+            `Verifique esta foto para o ângulo solicitado: ${input.expectedLabel}.`,
+            [{ url: photoUrl }],
+          ),
+        },
+      ],
+      {
+        jsonMode: true,
+        temperature: 0,
+        model: config.AI_PHOTO_MODEL,
+        operationId: resolveOperationId(input.operationId),
+      },
+    );
+    const parsed = z.object({
+      accepted: z.boolean(),
+      confidence: z.enum(['low', 'medium', 'high']),
+      reason: z.string().min(1).max(300),
+    }).parse(parseJsonResponse<unknown>(result.text));
+    return parsed;
+  } catch (error) {
+    // A quality-check outage must not lock the student out of the wizard. The
+    // final four-photo assessment remains the authoritative validation step.
+    logger.warn({ error, expectedLabel: input.expectedLabel }, 'checagem preliminar da foto indisponível');
+    return { accepted: true, confidence: 'low', reason: 'checagem preliminar indisponível' };
+  }
+}
+
 async function recordBodyAssessment(input: {
   studentId: string;
   generationId: string;
-  coachId: string | null;
   photoPaths: string[];
   assessment: SanitizedBodyAssessment;
   warnings: string[];
@@ -69,7 +128,6 @@ async function recordBodyAssessment(input: {
     await db.from('body_assessments').insert({
       student_id: input.studentId,
       ai_generation_id: input.generationId,
-      coach_id: input.coachId,
       photo_paths: input.photoPaths,
       estimated_body_fat_pct: input.assessment.estimatedBodyFatPct,
       confidence: input.assessment.confidence,
@@ -119,8 +177,8 @@ export async function generateBodyAssessment(input: {
   coachId?: string;
 }): Promise<BodyAssessmentResult> {
   const { student } = input;
-  if (input.photos.length < 2 || input.photos.length > 4) {
-    throw new DomainError('Uma avaliação precisa de 2 a 4 fotos.');
+  if (input.photos.length !== 4) {
+    throw new DomainError('A avaliação precisa de 4 fotos: frente, costas, lateral esquerda e lateral direita.');
   }
 
   const verdict = evaluateAiEligibility(student, input.anamnesis);
@@ -152,7 +210,7 @@ export async function generateBodyAssessment(input: {
     ageAtDate(student.birth_date) ? `${ageAtDate(student.birth_date)} anos` : 'idade não informada',
   ].join(', ');
   const weight = input.anamnesis?.weight_kg ? `, peso ${input.anamnesis.weight_kg} kg` : '';
-  const userPrompt = `Avalie a composição corporal deste aluno (${profile}${weight}). Fotos: frente, lado, costas e extra (se disponível).`;
+  const userPrompt = `Avalie a composição corporal deste aluno (${profile}${weight}). Fotos na ordem: frente, costas, lateral esquerda e lateral direita, com os braços abaixados.`;
 
   const operationId = resolveOperationId(input.operationId);
   const result = await withProviderReservation(
@@ -186,8 +244,8 @@ export async function generateBodyAssessment(input: {
 
   const generationId = await logGeneration({
     studentId: student.id,
-    coachId: input.coachId ?? null,
     purpose: 'body_assessment',
+    imageCount: input.photos.length,
     systemPrompt: BODY_ASSESSMENT_SYSTEM_PROMPT,
     userPrompt,
     result,
@@ -200,7 +258,6 @@ export async function generateBodyAssessment(input: {
   await recordBodyAssessment({
     studentId: student.id,
     generationId,
-    coachId: input.coachId ?? null,
     photoPaths: input.photos.map((p) => p.storagePath),
     assessment,
     warnings,

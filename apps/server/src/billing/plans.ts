@@ -34,22 +34,10 @@ export function formatPrice(cents: number, currency = 'brl'): string {
   });
 }
 
-/**
- * Monta o link de pagamento para o aluno.
- *
- * Aluno com professor não assina por aqui: quem paga pela carteira é o coach.
- * Deixar essa porta aberta criaria cobrança duplicada e um aluno pagando por
- * um recurso que o vínculo dele já bloqueia.
- */
+/** Monta o link de pagamento para o aluno. */
 export async function buildCheckoutLink(student: Student, productCode: string): Promise<string> {
   if (!features.stripe) {
     throw new DomainError('Os pagamentos ainda não estão ativos. Fale com o suporte.');
-  }
-  if (student.profile === 'coached') {
-    throw new DomainError(
-      'Você é acompanhado por um professor — a assinatura fica por conta dele. ' +
-        'Fale com ele se quiser mudar de plano.',
-    );
   }
 
   const base = config.WEB_APP_URL ?? config.PUBLIC_URL;
@@ -99,5 +87,22 @@ export async function buildPortalLink(studentId: string): Promise<string | null>
 export async function canUseAi(student: Student): Promise<boolean> {
   if (student.profile !== 'ai') return false;
   if (!features.stripe) return true; // sem cobrança configurada, não há paywall
+  return hasActiveSubscription(student.id);
+}
+
+/**
+ * O aluno pode analisar foto de refeição?
+ *
+ * Diferente de `canUseAi`: não exige o perfil 'ai' (Plus/`student_full`) —
+ * o plano Essencial (`student_starter`) também tem a capability
+ * `ai_generation` e uma cota real de `meal_photos` (Sprint 3 do plano de
+ * execução), só não tem geração completa de dieta/treino. A checagem
+ * definitiva de cota continua sendo `billing_authorize_usage_v2` no
+ * momento da reserva — isto aqui é só o pré-check de UX que evita mandar
+ * o aluno para o fluxo e travar depois.
+ */
+export async function canLogMealPhoto(student: Student): Promise<boolean> {
+  if (student.profile === 'ai') return true;
+  if (!features.stripe) return true;
   return hasActiveSubscription(student.id);
 }

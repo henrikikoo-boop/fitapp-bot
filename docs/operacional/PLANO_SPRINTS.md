@@ -8,15 +8,19 @@
 
 ## Status de execução
 
+> Atualizado em 06/08/2026: **Sprints 1–7 entregues** (commits `5b6d2a6` →
+> `5f9102d`). Único item aberto: **medir custo real no beta e calibrar cotas**
+> (final do Sprint 7).
+
 | Sprint | Estado | O que foi entregue |
 |---|---|---|
-| 1. Fundação multimodal/mídia | ✔ **Em andamento — núcleo entregue** | Cliente de IA aceita imagens (`image_url` parts, commit `docs: anexo...` + sprint 1/2), upload de documento nos 3 adapters (Telegram multipart, WhatsApp Cloud media+send, Evolution sendMedia base64), `estimateCostUsdMicros` + tabela de preços |
-| 2. Cotas/financeiro | ✔ **Em andamento — núcleo entregue** | 3 cotas novas (`photo_assessments`, `meal_photos`, `second_opinions`) no catálogo/entitlements/gate, migração `0022` (definitions + plan quotas mensais/trial + copy do Full), teto por aluno `AI_STUDENT_MONTHLY_BUDGET_CENTS` (default US$0,36 ≈ R$2), check no preflight de dieta/treino/resumo |
-| 3. Avaliação corporal por foto | ✔ **Núcleo entregue** | Wizard `/avaliacao` (3–4 fotos com estado no router), `aiBodyAssessmentSchema` + sanitize/validate em `ai/schemas.ts`, módulo `ai/assessment.ts` (prompt, reserva `photo_assessments`, teto mensal, log + tabela `body_assessments`), `AI_PHOTO_MODEL` (gpt-4o-mini, visão) e `chatCompletion` honrando modelo explícito |
-| 4. Refeição por foto + Coach IA | ✔ **Entregue (núcleo)** | `/refeicao` (faixas de kcal/macros, cota `meal_photos` 3/dia), `/segundaopiniao` (veredito "concerning" vai para revisão humana), `/ajustar` (Coach IA: proposta adaptada a check-ins/peso, aceite manual) — migrações `0024` e `0025` |
-| 5. PDF + gamificação/hábitos | ⏳ **Em andamento — núcleo entregue** | `/relatorio` (PDF zero-dependência em `domain/pdf-report.ts`, via `document` nos dois canais; dados: peso, medidas, % gordura, streaks), `/habitos` com streaks de check-in/treino/água (`computeHabitStreaks`), lembretes de check-in já existentes (job agendado) |
-| 6. Voz + WhatsApp ativo | ✔ **Em andamento — núcleo entregue** | Áudio no router: `downloadMedia` → `withWhisperReservation` → transcrição e roteio como texto; `durationSeconds` no tipo InboundMessage e no adapter do Telegram; WhatsApp por Evolution/Cloud API com envio de documento já implementado |
-| 7. Filas, observabilidade e beta | ✔ **Em andamento — núcleo entregue** | BullMQ opt-in (`jobs/queue.ts`), adapters operacional e de snapshot já existentes; `GET /api/finance/ai-costs` (custo de IA por aluno/mês/purpose, `ai_generations.cost_usd_micros`); dataset de avaliações + eval automatizado (`ai/eval-dataset.ts` + runner em CI, sem chamada de IA); falta medir custo real no beta e calibrar cotas |
+| 1. Fundação multimodal/mídia | ✔ **Entregue** | Cliente de IA aceita imagens (`image_url` parts), upload de documento nos 3 adapters (Telegram multipart, WhatsApp Cloud media+send, Evolution sendMedia base64), `estimateCostUsdMicros` + tabela de preços |
+| 2. Cotas/financeiro | ✔ **Entregue** | 3 cotas novas (`photo_assessments`, `meal_photos`, `second_opinions`) no catálogo/entitlements/gate, migração `0022` (definitions + plan quotas mensais/trial + copy do Full), teto por aluno `AI_STUDENT_MONTHLY_BUDGET_CENTS` (default US$0,36 ≈ R$2), check no preflight de dieta/treino/resumo |
+| 3. Avaliação corporal por foto | ✔ **Entregue** | Wizard `/avaliacao` (3–4 fotos com estado no router), `aiBodyAssessmentSchema` + sanitize/validate em `ai/schemas.ts`, módulo `ai/assessment.ts` (prompt, reserva `photo_assessments`, teto mensal, log + tabela `body_assessments`), `AI_PHOTO_MODEL` (gpt-4o-mini, visão) e `chatCompletion` honrando modelo explícito |
+| 4. Refeição por foto + Coach IA | ✔ **Entregue** | `/refeicao` (faixas de kcal/macros, cota `meal_photos` 3/dia), `/segundaopiniao` (veredito "concerning" vai para revisão humana), `/ajustar` (Coach IA: proposta adaptada a check-ins/peso, aceite manual) — migrações `0024` e `0025` |
+| 5. PDF + gamificação/hábitos | ✔ **Entregue** | `/relatorio` (PDF zero-dependência em `domain/pdf-report.ts`, via `document` nos dois canais; dados: peso, medidas, % gordura, streaks), `/habitos` com streaks de check-in/treino/água (`computeHabitStreaks`), lembretes de check-in já existentes (job agendado) |
+| 6. Voz + WhatsApp ativo | ✔ **Entregue** | Áudio no router: `downloadMedia` → `withWhisperReservation` → transcrição (OpenRouter `openai/whisper-1`) e roteio como texto; `durationSeconds` no tipo InboundMessage e no adapter do Telegram; WhatsApp **ativo em produção** via Evolution API (`evolution:true` em 06/08) |
+| 7. Filas, observabilidade e beta | 🔶 **Núcleo entregue** | BullMQ opt-in (`jobs/queue.ts`), adapters operacional e de snapshot; `GET /api/finance/ai-costs` (custo de IA por aluno/mês/purpose, `ai_generations.cost_usd_micros`); dataset de avaliações + eval automatizado (`ai/eval-dataset.ts` + runner em CI, sem chamada de IA). **Falta:** medir custo real no beta e calibrar cotas |
 
 ## Estruturação financeira (o que sustenta cada recurso)
 
@@ -99,7 +103,7 @@ absorver variação de modelo/tokens. **Sem cotas, uma rodada semanal premium
 
 ### Sprint 6 — Voz (Whisper) + WhatsApp ativo
 - Fluxo de áudio no router (transcrição → dispatch de comandos).
-- Ativar WhatsApp no Evolution (`evolution:false` hoje) + envio de documentos.
+- Ativar WhatsApp no Evolution (hoje `evolution:false` → **✅ ativo em 06/08**) + envio de documentos.
 - Regressão multi-canal dos Sprints 3–5.
 
 ### Sprint 7 — Filas, observabilidade e beta comercial

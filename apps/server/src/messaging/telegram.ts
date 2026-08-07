@@ -1,7 +1,8 @@
-import { config } from '../config.js';
+import { config, features } from '../config.js';
 import { logger } from '../lib/logger.js';
-import { fetchIpv4 } from '../lib/http.js';
+import { fetchIpv4WithRetry } from '../lib/http.js';
 import type { ChannelAdapter, InboundMessage, OutboundMessage, ReplyButton } from './types.js';
+import { createMessageQueueInfrastructure, type MessageQueueInfrastructure } from '../jobs/queue.js';
 
 /**
  * Adapter do Telegram (Bot API via webhook).
@@ -32,8 +33,18 @@ interface TelegramUpdate {
   };
 }
 
+export class TelegramRateLimitError extends Error {
+  readonly retryAfterMs: number;
+
+  constructor(retryAfterSeconds: number, method: string) {
+    super(`telegram ${method}: rate limited`);
+    this.name = 'TelegramRateLimitError';
+    this.retryAfterMs = Math.max(1_000, retryAfterSeconds * 1_000);
+  }
+}
+
 async function callApi<T>(method: string, body: unknown): Promise<T> {
-  const response = await fetchIpv4(`${API}/bot${config.TELEGRAM_BOT_TOKEN}/${method}`, {
+  const response = await fetchIpv4WithRetry(`${API}/bot${config.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -41,6 +52,11 @@ async function callApi<T>(method: string, body: unknown): Promise<T> {
 
   const json = (await response.json()) as { ok: boolean; result?: T; description?: string };
   if (!json.ok) {
+    if (response.status === 429) {
+      const retryAfter = (json as { parameters?: { retry_after?: number } }).parameters?.retry_after;
+      const headerRetryAfter = Number(response.headers.get('retry-after') ?? 0);
+      throw new TelegramRateLimitError(retryAfter ?? (headerRetryAfter > 0 ? headerRetryAfter : 1), method);
+    }
     throw new Error(`telegram ${method}: ${json.description ?? response.status}`);
   }
   return json.result as T;
@@ -66,7 +82,7 @@ async function callUpload<T>(method: string, fields: Record<string, string>, fil
     Buffer.from(`\r\n--${boundary}--\r\n`),
   );
 
-  const response = await fetchIpv4(`${API}/bot${config.TELEGRAM_BOT_TOKEN}/${method}`, {
+  const response = await fetchIpv4WithRetry(`${API}/bot${config.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
     body: Buffer.concat(chunks),
@@ -74,6 +90,11 @@ async function callUpload<T>(method: string, fields: Record<string, string>, fil
 
   const json = (await response.json()) as { ok: boolean; result?: T; description?: string };
   if (!json.ok) {
+    if (response.status === 429) {
+      const retryAfter = (json as { parameters?: { retry_after?: number } }).parameters?.retry_after;
+      const headerRetryAfter = Number(response.headers.get('retry-after') ?? 0);
+      throw new TelegramRateLimitError(retryAfter ?? (headerRetryAfter > 0 ? headerRetryAfter : 1), method);
+    }
     throw new Error(`telegram ${method}: ${json.description ?? response.status}`);
   }
   return json.result as T;
@@ -111,15 +132,33 @@ function toTelegramText(msg: OutboundMessage): { text: string; parse_mode?: stri
   return { text: msg.text };
 }
 
-export const telegramAdapter: ChannelAdapter = {
-  kind: 'telegram',
+let messageQueues: MessageQueueInfrastructure | null = null;
 
-  async send(externalId, message) {
+function getMessageQueues(): MessageQueueInfrastructure {
+  return messageQueues ??= createMessageQueueInfrastructure();
+}
+
+export async function closeTelegramMessageQueues(): Promise<void> {
+  if (!messageQueues) return;
+  await messageQueues.close();
+  messageQueues = null;
+}
+
+/** Direct provider call used exclusively by the outbound worker. */
+export async function sendTelegramDirect(externalId: string, message: OutboundMessage): Promise<{ providerMessageId?: string }> {
     if (message.document) {
       const result = await callUpload<{ message_id: number }>('sendDocument', {
         chat_id: externalId,
       }, message.document);
       return { providerMessageId: String(result.message_id) };
+    }
+
+    if (message.images?.length) {
+      // sendPhoto aceita URL no campo `photo`; cada imagem vira uma mensagem.
+      for (const image of message.images) {
+        await callApi('sendPhoto', { chat_id: externalId, photo: image.url });
+      }
+      if (!message.text) return {};
     }
 
     const { text, parse_mode } = toTelegramText(message);
@@ -147,6 +186,20 @@ export const telegramAdapter: ChannelAdapter = {
       }
       throw err;
     }
+}
+
+export const telegramAdapter: ChannelAdapter = {
+  kind: 'telegram',
+
+  async send(externalId, message) {
+    if (features.queue) {
+      const result = await getMessageQueues().enqueueOutboundTelegram(externalId, message);
+      if (!result.queued) throw new Error('telegram outbound queue unavailable');
+      // The provider id is assigned by the worker, which also persists the
+      // outbound message after a successful delivery.
+      return {};
+    }
+    return sendTelegramDirect(externalId, message);
   },
 
   /** Telegram não tem janela de atendimento; sempre podemos escrever. */

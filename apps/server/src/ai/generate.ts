@@ -133,7 +133,6 @@ const basePrompt = buildDietPrompt(student, am, targets, verdict.cautions);
     result,
     guardrailFlags: warnings,
     reviewStatus: 'pending',
-    coachId: opts.coachId ?? null,
     operationId,
     decision: warnings.some((warning) => warning.includes('absolute restriction')) ? 'reject_output' : 'allow_with_warnings',
   });
@@ -207,7 +206,6 @@ const baseWorkoutPrompt = buildWorkoutPrompt(student, am, verdict.cautions);
     result,
     guardrailFlags: warnings,
     reviewStatus: 'pending',
-    coachId: opts.coachId ?? null,
     operationId,
     decision: warnings.length ? 'allow_with_warnings' : 'allow',
   });
@@ -258,7 +256,7 @@ export async function generateProgressSummary(
 
   const userPrompt = buildSummaryPrompt(facts);
   const operationId = resolveOperationId(opts.operationId);
-  const result = await withProviderReservation({ studentId: opts.studentId, coachId: opts.coachId, capability: 'ai_generation', quotaKey: opts.coachId ? 'generations_per_active_student' : 'interactions', units: 1, operationId }, () => chatCompletion(
+  const result = await withProviderReservation({ studentId: opts.studentId, coachId: opts.coachId, capability: 'ai_generation', quotaKey: opts.coachId ? 'generations_per_active_student' : 'ai_chat', units: 1, operationId }, () => chatCompletion(
     [
       { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt },
@@ -268,7 +266,6 @@ export async function generateProgressSummary(
 
   await logGeneration({
     studentId: opts.studentId ?? null,
-    coachId: opts.coachId ?? null,
     purpose: 'progress_summary',
     systemPrompt: SUMMARY_SYSTEM_PROMPT,
     userPrompt,

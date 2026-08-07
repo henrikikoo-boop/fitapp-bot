@@ -104,6 +104,10 @@ function describeStudent(student: Student, anamnesis: Anamnesis): string {
   if (anamnesis.training_days_per_week !== null) {
     parts.push(`Dias de treino por semana: ${anamnesis.training_days_per_week}`);
   }
+  const cycleWeek = anamnesis.answers?.menstrual_cycle_week;
+  if (student.sex === 'female' && typeof cycleWeek === 'number') {
+    parts.push(`Semana do ciclo menstrual informada: ${cycleWeek}`);
+  }
   return parts.join('\n');
 }
 

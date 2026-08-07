@@ -1,5 +1,5 @@
 import type { FastifyReply } from 'fastify';
-import { db, unwrap, unwrapMaybe, type Plan } from '../../lib/db.js';
+import { db, unwrap, unwrapMaybe, type Plan, type Student } from '../../lib/db.js';
 import { DomainError, ForbiddenError, toUserMessage } from '../../lib/errors.js';
 import { logger } from '../../lib/logger.js';
 import { features } from '../../config.js';
@@ -44,6 +44,21 @@ export const agendaEventSchema = agendaEventInputSchema.refine(
   (value) => value.endsAt > value.startsAt,
   { message: 'endsAt deve ser depois de startsAt' },
 );
+
+/**
+ * Alunos de um coach — usado só pelo namespace `/api` legado (painel web do
+ * coach, `requireCoach`). `coaches`/`students.coach_id` não existem mais no
+ * schema (Fase 1/Sprint 2, remoção do fluxo profissional): esta rota fica
+ * inalcançável na prática, já que `requireCoach` nunca autentica ninguém.
+ * Mantido compilando de propósito — dismantlar o backend do painel do coach
+ * de verdade é trabalho fora do escopo desta sessão (bots de
+ * Telegram/WhatsApp).
+ */
+export async function listStudentsOfCoach(coachId: string): Promise<Student[]> {
+  return unwrap<Student[]>(
+    await db.from('students').select('*').eq('coach_id', coachId).order('created_at', { ascending: false }),
+  );
+}
 
 export async function loadOwnedPlan(planId: string, coachId: string): Promise<Plan> {
   const plan = unwrapMaybe<Plan>(

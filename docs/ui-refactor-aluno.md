@@ -14,7 +14,7 @@ registro ser salvo?".
   Zero lib de UI, zero lib de gráfico.
 - 11 rotas: onboarding, Hoje, Treino, Nutrição, Evolução (`progress.tsx`),
   Privacidade, mais login/convite. Cobre exatamente o escopo do MVP descrito
-  em [`docs/mobile-mvp.md`](mobile-mvp.md).
+  em [`docs/archive/mobile-mvp.md`](archive/mobile-mvp.md).
 - **Sem tab bar** — navegação entre Hoje/Nutrição/Evolução/Privacidade é só
   por botões dentro de um card na Home.
 - **Tendência de peso hoje é texto ASCII** (`'▰'.repeat(...)`) em

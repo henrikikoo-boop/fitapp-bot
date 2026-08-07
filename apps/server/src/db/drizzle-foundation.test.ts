@@ -8,7 +8,6 @@ describe('Drizzle PostgreSQL foundation', () => {
   test('maps the existing students table without creating a connection', () => {
     assert.equal(getTableName(students), 'students');
     assert.equal(students.id.name, 'id');
-    assert.equal(students.coachId.name, 'coach_id');
     assert.equal(students.healthDisclaimerAckAt.name, 'health_disclaimer_ack_at');
   });
 
