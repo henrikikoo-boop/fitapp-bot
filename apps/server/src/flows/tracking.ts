@@ -15,6 +15,7 @@ import { recordDomainEvent } from '../repos/domain-events.js';
 import { recordAdherenceEvent, type AdherenceBarrier } from '../repos/adherence.js';
 import { BARRIER_BUTTONS, BARRIER_OPTIONS, parseBarrier } from './anamnesis.js';
 import { mainMenu } from './menu.js';
+import { startPhotoAssessment } from './photo-assessment.js';
 
 /** Abaixo disso, o check-in pergunta o que atrapalhou — acima, seguimos direto. */
 const LOW_ADHERENCE_THRESHOLD = 80;
@@ -208,18 +209,40 @@ export async function continueMeasure(
   // "não entendi" — antes disso o estado já vinha limpo neste ponto.
   await setState(msg.channel, msg.externalId, 'skinfold.offer', { measurementId: measurement.id });
 
-  return [
+  const messages: OutboundMessage[] = [
     { text: `✅ Registrado — ${summary}`, parseMode: 'plain' },
     ...(await weightFeedback(ctx)),
-    {
-      text: 'Também quer registrar as 7 dobras cutâneas de Pollock?',
-      parseMode: 'plain',
-      buttons: [
-        { label: '📐 Registrar Pollock 7', data: `measure:skinfolds:${measurement.id}` },
-        { label: 'Agora não', data: 'measure:skinfolds:decline' },
-      ],
-    },
   ];
+
+  // Sugestão cruzada (PLANO_MELHORIAS_UX_TRACKING.md, Etapa 4): fora do /peso
+  // isolado, quem só registrou medidas recebe convite para foto e reforço das
+  // dobras. Best-effort — as leituras nunca derrubam o fluxo.
+  if (!onlyWeight) {
+    if (!(await hasRecentSkinfold(ctx.student.id))) {
+      messages.push({
+        text: '💡 As dobras subcutâneas (Pollock 7) são o que mais aumentam a precisão dessa estimativa.',
+        parseMode: 'plain',
+      });
+    }
+    if (!(await hasRecentPhotoAssessment(ctx.student.id))) {
+      messages.push({
+        text: '📸 Quer fazer a avaliação por foto também? Foto + medidas dá uma leitura mais completa.',
+        parseMode: 'plain',
+        buttons: [{ label: '📸 Avaliação por foto', data: 'menu:assessment' }],
+      });
+    }
+  }
+
+  messages.push({
+    text: 'Também quer registrar as 7 dobras cutâneas de Pollock?',
+    parseMode: 'plain',
+    buttons: [
+      { label: '📐 Registrar Pollock 7', data: `measure:skinfolds:${measurement.id}` },
+      { label: 'Agora não', data: 'measure:skinfolds:decline' },
+    ],
+  });
+
+  return messages;
 }
 
 export async function startSkinfolds(
@@ -275,6 +298,12 @@ export async function continueSkinfold(
   // passa por aqui (não pelo switch principal) — daí aceitar o próprio
   // callback data como sinal de "sim", junto das palavras livres.
   if (stepKey === 'offer') {
+    // Botão da sugestão cruzada de foto chega aqui porque o lote pós-medidas
+    // deixa o estado skinfold.offer ativo — encaminha em vez de "não entendi".
+    if (input === 'menu:assessment') {
+      await clearState(msg.channel, msg.externalId);
+      return startPhotoAssessment(ctx, msg);
+    }
     const normalized = input.trim().toLowerCase();
     const declined = input === 'measure:skinfolds:decline' || DECLINE_WORDS.includes(normalized);
     const accepted = input.startsWith('measure:skinfolds:') || ACCEPT_WORDS.includes(normalized);
@@ -380,6 +409,42 @@ async function weightFeedback(ctx: StudentContext): Promise<OutboundMessage[]> {
       parseMode: 'plain',
     },
   ];
+}
+
+/** Há avaliação corporal por foto nos últimos ~7 dias? Só leitura, best-effort. */
+async function hasRecentPhotoAssessment(studentId: string, days = 7): Promise<boolean> {
+  try {
+    const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    const { data } = await db
+      .from('body_assessments')
+      .select('created_at')
+      .eq('student_id', studentId)
+      .gte('created_at', since)
+      .limit(1)
+      .maybeSingle();
+    return data !== null && data !== undefined;
+  } catch (err) {
+    logger.debug({ err }, 'consulta de avaliação por foto recente falhou (ignorada)');
+    return false;
+  }
+}
+
+/** Há avaliação de dobras (Pollock 7) nos últimos ~7 dias? Só leitura, best-effort. */
+async function hasRecentSkinfold(studentId: string, days = 7): Promise<boolean> {
+  try {
+    const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    const { data } = await db
+      .from('skinfold_assessments')
+      .select('measured_at')
+      .eq('student_id', studentId)
+      .gte('measured_at', since)
+      .limit(1)
+      .maybeSingle();
+    return data !== null && data !== undefined;
+  } catch (err) {
+    logger.debug({ err }, 'consulta de dobras recentes falhou (ignorada)');
+    return false;
+  }
 }
 
 export async function startCheckin(

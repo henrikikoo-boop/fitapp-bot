@@ -1,9 +1,11 @@
 import { db } from '../lib/db.js';
 import { logger } from '../lib/logger.js';
 import type { InboundMessage, OutboundMessage } from '../messaging/types.js';
-import { clearState } from '../repos/conversation.js';
-import { getLatestAnamnesis, type StudentContext } from '../repos/students.js';
+import { clearState, setState } from '../repos/conversation.js';
+import { getLatestAnamnesis, updateStudent, type StudentContext } from '../repos/students.js';
+import { latestMeasurement, firstMeasurement } from '../repos/tracking.js';
 import { deleteAllPhotos } from '../repos/media.js';
+import { stepById, type AnswerValue } from './anamnesis.js';
 import {
   buildCheckoutLink, buildPortalLink, formatPrice, listStudentProducts,
 } from '../billing/plans.js';
@@ -16,19 +18,36 @@ import {
  * a anamnese, e não um segundo formulário que gravaria os mesmos campos.
  */
 export async function showProfile(ctx: StudentContext): Promise<OutboundMessage[]> {
-  const anamnesis = await getLatestAnamnesis(ctx.student.id);
+  const [anamnesis, latest, first] = await Promise.all([
+    getLatestAnamnesis(ctx.student.id),
+    latestMeasurement(ctx.student.id),
+    firstMeasurement(ctx.student.id),
+  ]);
   const s = ctx.student;
+
+  // `measurements` é a série canônica de peso. Peso atual = última medição
+  // (mais recente por measured_at); peso inicial = primeira. `anamnesis` só
+  // entra como fonte quando o aluno não tem medição alguma.
+  const hasMeasurements = latest !== null;
+  const currentWeightKg = latest?.weight_kg
+    ?? (hasMeasurements ? null : anamnesis?.weight_kg ?? null);
+  const initialWeightKg = first?.weight_kg
+    ?? (hasMeasurements ? null : anamnesis?.weight_kg ?? null);
 
   const missing: string[] = [];
   if (!s.full_name) missing.push('nome');
   if (!s.birth_date) missing.push('data de nascimento');
   if (!s.sex) missing.push('sexo biológico');
   if (!s.height_cm) missing.push('altura');
-  if (!anamnesis?.weight_kg) missing.push('peso');
+  if (currentWeightKg === null && !anamnesis?.weight_kg) missing.push('peso');
 
   const sexLabel = s.sex
     ? { female: 'feminino', male: 'masculino', other: 'não informado' }[s.sex]
     : '—';
+
+  const weightLabel = currentWeightKg !== null
+    ? `Peso: ${currentWeightKg} kg${initialWeightKg !== null ? ` (inicial: ${initialWeightKg} kg)` : ''}`
+    : 'Peso: —';
 
   const lines = [
     '*Seus dados*',
@@ -37,7 +56,7 @@ export async function showProfile(ctx: StudentContext): Promise<OutboundMessage[
     `Nascimento: ${s.birth_date ? s.birth_date.split('-').reverse().join('/') : '—'}`,
     `Sexo: ${sexLabel}`,
     `Altura: ${s.height_cm ? `${s.height_cm} cm` : '—'}`,
-    `Peso: ${anamnesis?.weight_kg ? `${anamnesis.weight_kg} kg` : '—'}`,
+    weightLabel,
     '',
     `Perfil: ${
       { basic: 'Assistente Básico', ai: 'Assistente com IA' }[s.profile]
@@ -55,10 +74,118 @@ export async function showProfile(ctx: StudentContext): Promise<OutboundMessage[
       parseMode: 'markdown',
       buttons: [
         { label: '📋 Refazer anamnese', data: 'menu:anamnesis' },
+        { label: '✏️ Editar identidade', data: 'account:edit_identity' },
         { label: '⚖️ Atualizar peso', data: 'menu:weight' },
       ],
     },
   ];
+}
+
+/**
+ * Edição de identidade (`full_name`, `birth_date`, `sex`, `height_cm`) — um
+ * caminho deliberadamente raro, fora do menu de seções da anamnese (Etapa 9).
+ * Reusa os passos de identidade do wizard, mas termina numa confirmação
+ * explícita antes de gravar em `students`.
+ */
+
+const IDENTITY_SEQUENCE: string[] = ['full_name', 'birth_date', 'sex', 'height_cm'];
+
+function askIdentityStep(stepId: string): OutboundMessage {
+  const step = stepById(stepId)!;
+  return {
+    text: `${step.prompt}\n_Mudar isso é raro — só aqui no /perfil._`,
+    parseMode: 'markdown',
+    buttons: step.buttons,
+  };
+}
+
+function identityConfirm(answers: Record<string, AnswerValue>): OutboundMessage {
+  const sexLabel = { female: 'feminino', male: 'masculino', other: 'não informado' }[String(answers.sex)] ?? '—';
+  const birth = answers.birth_date ? String(answers.birth_date).split('-').reverse().join('/') : '—';
+  return {
+    text: [
+      'Confere seus dados atualizados:',
+      '',
+      `Nome: ${answers.full_name ?? '—'}`,
+      `Nascimento: ${birth}`,
+      `Sexo: ${sexLabel}`,
+      `Altura: ${answers.height_cm ?? '—'} cm`,
+      '',
+      'Mudar isso é raro — confirma?',
+    ].join('\n'),
+    parseMode: 'markdown',
+    buttons: [
+      { label: 'Sim, confirma', data: 'ans:sim' },
+      { label: 'Não, deixa como está', data: 'ans:nao' },
+    ],
+  };
+}
+
+export async function startIdentityEdit(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  const first = 'full_name';
+  await setState(msg.channel, msg.externalId, `account:edit_identity.${first}`, { answers: {} });
+  return [askIdentityStep(first)];
+}
+
+export async function continueIdentityEdit(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  stepId: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  const answers = { ...((draft.answers ?? {}) as Record<string, AnswerValue>) };
+
+  if (stepId === 'confirm') {
+    const v = input.trim().toLowerCase().replace(/^ans:/, '');
+    if (['sim', 's', 'yes', 'confirmar', 'quero'].includes(v)) {
+      await updateStudent(ctx.student.id, {
+        full_name: String(answers.full_name ?? ''),
+        birth_date: (answers.birth_date as string | null) ?? null,
+        sex: (answers.sex as StudentContext['student']['sex']) ?? null,
+        height_cm: typeof answers.height_cm === 'number' ? answers.height_cm : null,
+      });
+      await clearState(msg.channel, msg.externalId);
+      return [
+        { text: '✅ Identidade atualizada.', parseMode: 'plain' },
+        ...(await showProfile(ctx)),
+      ];
+    }
+    if (['nao', 'não', 'n', 'no', 'cancelar', 'deixa como está'].includes(v)) {
+      await clearState(msg.channel, msg.externalId);
+      return [
+        { text: 'Tudo bem, mantive como estava.', parseMode: 'plain' },
+        ...(await showProfile(ctx)),
+      ];
+    }
+    return [{ text: 'Responde com *Sim* ou *Não*.', parseMode: 'markdown', buttons: identityConfirm(answers).buttons }];
+  }
+
+  const step = stepById(stepId);
+  if (!step) {
+    await clearState(msg.channel, msg.externalId);
+    return showProfile(ctx);
+  }
+
+  const parsed = step.parse(input);
+  if ('error' in parsed) {
+    return [{ text: parsed.error, parseMode: 'plain', buttons: step.buttons }];
+  }
+
+  answers[step.id] = parsed.value;
+  const nextIndex = IDENTITY_SEQUENCE.indexOf(step.id) + 1;
+
+  if (nextIndex < IDENTITY_SEQUENCE.length) {
+    const next = IDENTITY_SEQUENCE[nextIndex]!;
+    await setState(msg.channel, msg.externalId, `account:edit_identity.${next}`, { answers });
+    return [askIdentityStep(next)];
+  }
+
+  await setState(msg.channel, msg.externalId, 'account:edit_identity.confirm', { answers });
+  return [identityConfirm(answers)];
 }
 
 /**

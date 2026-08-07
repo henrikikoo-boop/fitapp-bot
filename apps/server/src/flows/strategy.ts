@@ -15,6 +15,7 @@ import { AiUnavailableError } from '../ai/client.js';
 import { BillingProviderDeniedError } from '../billing/ai-gate.js';
 import { canUseAi } from '../billing/plans.js';
 import { mainMenu } from './menu.js';
+import { sendProcessingStatus } from './processing-status.js';
 
 // -----------------------------------------------------------------------------
 // Segunda opinião de IA
@@ -93,6 +94,8 @@ export async function continueSecondOpinion(
       },
     ];
   }
+
+  await sendProcessingStatus(msg.channel, msg.externalId, '🧠 Revisando seu plano...');
 
   let result;
   try {
@@ -212,6 +215,8 @@ export async function continueAdjustment(
     measurements: await listMeasurements(ctx.student.id, 2),
   });
 
+  await sendProcessingStatus(msg.channel, msg.externalId, '🧠 Montando sua proposta...');
+
   let result;
   try {
     result =
@@ -326,6 +331,8 @@ export async function generateAiPlan(
   if (!verdict.allowed) {
     return [{ text: verdict.message!, parseMode: 'plain' }];
   }
+
+  await sendProcessingStatus(ctx.channel.kind, ctx.channel.external_id, '🧠 Montando sua proposta...');
 
   const result =
     kind === 'diet'

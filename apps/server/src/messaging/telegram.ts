@@ -3,6 +3,7 @@ import { logger } from '../lib/logger.js';
 import { fetchIpv4WithRetry } from '../lib/http.js';
 import type { ChannelAdapter, InboundMessage, OutboundMessage, ReplyButton } from './types.js';
 import { createMessageQueueInfrastructure, type MessageQueueInfrastructure } from '../jobs/queue.js';
+import { clearLastMenuMessageId, getLastMenuMessageId, setLastMenuMessageId } from '../repos/conversation.js';
 
 /**
  * Adapter do Telegram (Bot API via webhook).
@@ -144,8 +145,42 @@ export async function closeTelegramMessageQueues(): Promise<void> {
   messageQueues = null;
 }
 
+/**
+ * Mensagens com botões ficam clicáveis indefinidamente. Ao mandar qualquer
+ * mensagem nova para o chat, remove o teclado inline da última mensagem com
+ * botões (o menu antigo): o toque nela deixa de fazer qualquer coisa.
+ * No-op quando não há o que limpar, e qualquer falha aqui não pode quebrar o
+ * envio em andamento.
+ */
+async function dismissStaleMenu(externalId: string): Promise<void> {
+  try {
+    const messageId = await getLastMenuMessageId('telegram', externalId);
+    if (!messageId) return;
+    await callApi('editMessageReplyMarkup', {
+      chat_id: externalId,
+      message_id: Number(messageId),
+      reply_markup: { inline_keyboard: [] },
+    });
+    await clearLastMenuMessageId('telegram', externalId);
+  } catch (err) {
+    logger.debug({ err }, 'não consegui remover botões do menu antigo (ignorado)');
+  }
+}
+
+/** Guarda o message_id da última mensagem com botões, para limpar depois. */
+async function rememberMenuMessage(externalId: string, messageId: string | undefined): Promise<void> {
+  if (!messageId) return;
+  try {
+    await setLastMenuMessageId('telegram', externalId, messageId);
+  } catch (err) {
+    logger.debug({ err }, 'não consegui gravar id do menu (ignorado)');
+  }
+}
+
 /** Direct provider call used exclusively by the outbound worker. */
 export async function sendTelegramDirect(externalId: string, message: OutboundMessage): Promise<{ providerMessageId?: string }> {
+    await dismissStaleMenu(externalId);
+
     if (message.document) {
       const result = await callUpload<{ message_id: number }>('sendDocument', {
         chat_id: externalId,
@@ -171,6 +206,7 @@ export async function sendTelegramDirect(externalId: string, message: OutboundMe
 
     try {
       const result = await callApi<{ message_id: number }>('sendMessage', payload);
+      await rememberMenuMessage(externalId, message.buttons?.length ? String(result.message_id) : undefined);
       return { providerMessageId: String(result.message_id) };
     } catch (err) {
       // Markdown malformado é a causa mais comum de 400 aqui. Reenviar como
@@ -182,6 +218,7 @@ export async function sendTelegramDirect(externalId: string, message: OutboundMe
           text: message.text,
           parse_mode: undefined,
         });
+        await rememberMenuMessage(externalId, message.buttons?.length ? String(result.message_id) : undefined);
         return { providerMessageId: String(result.message_id) };
       }
       throw err;
@@ -205,6 +242,42 @@ export const telegramAdapter: ChannelAdapter = {
   /** Telegram não tem janela de atendimento; sempre podemos escrever. */
   async canSendFreeform() {
     return true;
+  },
+
+  /** Indicador "digitando…" antes de uma operação lenta. Best-effort. */
+  async sendChatAction(externalId, action) {
+    try {
+      await callApi('sendChatAction', { chat_id: externalId, action });
+    } catch (err) {
+      logger.debug({ err }, 'sendChatAction falhou (ignorado)');
+    }
+  },
+
+  /** Substitui o texto de uma mensagem já enviada. Best-effort. */
+  async editMessageText(externalId, messageId, text, parseMode) {
+    try {
+      await callApi('editMessageText', {
+        chat_id: externalId,
+        message_id: Number(messageId),
+        text,
+        ...(parseMode === 'markdown' ? { parse_mode: 'Markdown' } : {}),
+      });
+    } catch (err) {
+      logger.debug({ err }, 'editMessageText falhou (ignorado)');
+    }
+  },
+
+  /** Remove (ou troca) o teclado inline de uma mensagem já enviada. Best-effort. */
+  async editMessageReplyMarkup(externalId, messageId, buttons) {
+    try {
+      await callApi('editMessageReplyMarkup', {
+        chat_id: externalId,
+        message_id: Number(messageId),
+        reply_markup: buttons ? toInlineKeyboard(buttons) : { inline_keyboard: [] },
+      });
+    } catch (err) {
+      logger.debug({ err }, 'editMessageReplyMarkup falhou (ignorado)');
+    }
   },
 };
 

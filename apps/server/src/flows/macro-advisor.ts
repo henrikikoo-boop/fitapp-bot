@@ -6,6 +6,7 @@ import { answerMacroQuestion } from '../ai/macro-advisor.js';
 import { AiUnavailableError } from '../ai/client.js';
 import { DomainError, toUserMessage } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
+import { sendProcessingStatus } from './processing-status.js';
 
 /** Mensagem curta demais não vale uma chamada de IA — filtra ruído (toque acidental, "oi", etc). */
 const MIN_QUESTION_LENGTH = 10;
@@ -28,6 +29,7 @@ export async function handleMacroQuestion(
 ): Promise<OutboundMessage[]> {
   try {
     const anamnesis = await getLatestAnamnesis(ctx.student.id);
+    await sendProcessingStatus(msg.channel, msg.externalId, '🤔 Pensando na resposta...');
     const { answer } = await answerMacroQuestion({ student: ctx.student, anamnesis, question, operationId });
     return [{ text: answer, parseMode: 'plain' }];
   } catch (err) {

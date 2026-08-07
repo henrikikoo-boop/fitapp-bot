@@ -8,10 +8,11 @@ import {
 } from '../repos/students.js';
 import { suggestFirstCommitment } from '../domain/barriers.js';
 import type { AdherenceBarrier } from '../repos/adherence.js';
-import { recordMeasurement } from '../repos/tracking.js';
+import { recordWeightOnDay, todayInTimezone } from '../repos/tracking.js';
 import { scheduleFirstWeeklySummary, scheduleNextCheckinReminder } from '../jobs/scheduler.js';
-import { ANAMNESIS_STEPS, nextStep, splitAnswers, stepById, progressLabel, type AnswerValue } from './anamnesis.js';
+import { ANAMNESIS_STEPS, ANAMNESIS_SECTIONS, nextStep, nextStepInSection, splitAnswers, stepById, progressLabel, type AnswerValue } from './anamnesis.js';
 import { hasCompletedAnamnesis, mainMenu, welcome } from './menu.js';
+import type { Anamnesis } from '../lib/db.js';
 
 const CADENCE_LABEL: Record<string, string> = {
   daily: 'todo dia', weekdays: 'nos dias de semana', few_times_week: 'algumas vezes por semana',
@@ -155,10 +156,12 @@ async function finishAnamnesis(
   );
 
   // O peso da anamnese vira o primeiro ponto da série histórica — senão o
-  // gráfico de progresso começaria vazio até o primeiro /peso.
+  // gráfico de progresso começaria vazio até o primeiro /peso. Único ponto
+  // de escrita (onboarding e refazer passam por aqui) com dedupe por dia:
+  // refazer a anamnese no mesmo dia não grava uma segunda medição.
   const weight = anamnesisColumns.weight_kg;
   if (typeof weight === 'number') {
-    await recordMeasurement({ studentId: ctx.student.id, weightKg: weight });
+    await recordWeightOnDay(ctx.student.id, weight, todayInTimezone(ctx.student.timezone));
   }
 }
 
@@ -202,4 +205,225 @@ function completionMessages(ctx: StudentContext): OutboundMessage[] {
   }
 
   return [done, plan, mainMenu(ctx)];
+}
+
+const GOAL_LABEL: Record<string, string> = {
+  fat_loss: 'emagrecer', muscle_gain: 'ganhar massa', maintenance: 'manter',
+  health: 'saúde geral', performance: 'performance',
+};
+const ACTIVITY_LABEL: Record<string, string> = {
+  sedentary: 'sedentário', light: 'leve', moderate: 'moderada',
+  high: 'intensa', athlete: 'atleta',
+};
+
+function yesNoLabel(value: boolean | null | undefined): string {
+  return value === true ? 'sim' : value === false ? 'não' : '—';
+}
+
+function listLabel(value: string[] | null | undefined): string {
+  return value && value.length > 0 ? value.join(', ') : 'não';
+}
+
+function anamnesisBrief(anamnesis: Anamnesis): string {
+  const lines = [
+    `Objetivo: ${GOAL_LABEL[anamnesis.goal ?? ''] ?? '—'}`,
+  ];
+  if (anamnesis.activity_level) {
+    lines.push(
+      `Rotina: ${ACTIVITY_LABEL[anamnesis.activity_level] ?? '—'} · ` +
+      `${anamnesis.training_days_per_week ?? '—'} dias/semana`,
+    );
+  }
+  const chronic = anamnesis.chronic_conditions.length > 0
+    ? ` (${anamnesis.chronic_conditions.join(', ')})`
+    : '';
+  const meds = anamnesis.medications.length > 0
+    ? ` (${anamnesis.medications.join(', ')})`
+    : '';
+  lines.push(
+    `Saúde: condições ${yesNoLabel(anamnesis.has_chronic_condition)}${chronic} · ` +
+    `medicação ${yesNoLabel(anamnesis.takes_medication)}${meds} · ` +
+    `lesões ${listLabel(anamnesis.injuries)} · ` +
+    `transtorno alimentar ${yesNoLabel(anamnesis.has_eating_disorder_history)}`,
+  );
+  lines.push(
+    `Alimentação: alergias ${listLabel(anamnesis.food_allergies)} · ` +
+    `restrições ${listLabel(anamnesis.dietary_restrictions)}`,
+  );
+  if (anamnesis.success_definition) lines.push(`Compromisso: ${anamnesis.success_definition}`);
+  if (anamnesis.weight_kg !== null && anamnesis.weight_kg !== undefined) {
+    lines.push(`Peso: ${anamnesis.weight_kg} kg — atualiza com /peso`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Entrada do modo edição (Etapa 9): `/anamnese` para quem já completou o
+ * wizard. Em vez de reabrir as 20 perguntas do zero (o que re-perguntaria
+ * identidade), mostra um resumo da anamnese vigente + o menu de seções.
+ */
+export async function startAnamnesisEdit(
+  ctx: StudentContext,
+  msg: InboundMessage,
+): Promise<OutboundMessage[]> {
+  const latest = await getLatestAnamnesis(ctx.student.id);
+  if (!latest?.completed_at) return startAnamnesis(ctx, msg);
+  return anamnesisEditMenu(ctx);
+}
+
+export async function anamnesisEditMenu(ctx: StudentContext): Promise<OutboundMessage[]> {
+  const latest = await getLatestAnamnesis(ctx.student.id);
+  if (!latest?.completed_at) {
+    return [{
+      text: 'Você ainda não completou a anamnese. Manda /anamnese para começar.',
+      parseMode: 'plain',
+    }];
+  }
+  return [{
+    text: [
+      `*Sua anamnese* (versão ${latest.version})`,
+      '',
+      anamnesisBrief(latest),
+      '',
+      'Qual seção você quer ajustar?',
+      '_Para nome, nascimento, sexo ou altura, use /perfil._',
+    ].join('\n'),
+    parseMode: 'markdown',
+    buttons: [
+      ...ANAMNESIS_SECTIONS.map((section) => ({
+        label: section.label,
+        data: `anamnesis-edit.${section.id}`,
+      })),
+      { label: '✅ Pronto', data: 'menu:main' },
+    ],
+  }];
+}
+
+/**
+ * Inicia a edição de uma seção: responde só os passos daquela seção (com o
+ * mesmo prompt/parse/buttons do wizard completo) e volta ao menu de seções.
+ * A base da anamnese vigente alimenta os `skipIf` dos detalhamentos.
+ */
+export async function startAnamnesisEditSection(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  sectionId: string,
+): Promise<OutboundMessage[]> {
+  const section = ANAMNESIS_SECTIONS.find((s) => s.id === sectionId);
+  const latest = await getLatestAnamnesis(ctx.student.id);
+  if (!section || !latest?.completed_at) {
+    return anamnesisEditMenu(ctx);
+  }
+  const base = (latest.answers ?? {}) as Record<string, AnswerValue>;
+  const first = nextStepInSection(section, base, new Set());
+  if (!first) return anamnesisEditMenu(ctx);
+
+  await setState(msg.channel, msg.externalId, `anamnesis-edit.${section.id}`, {
+    answers: {},
+    base,
+  });
+  return [askStep(first.id)];
+}
+
+export async function continueAnamnesisEdit(
+  ctx: StudentContext,
+  msg: InboundMessage,
+  input: string,
+  sectionId: string,
+  draft: Record<string, unknown>,
+): Promise<OutboundMessage[]> {
+  const section = ANAMNESIS_SECTIONS.find((s) => s.id === sectionId);
+  if (!section) {
+    await clearState(msg.channel, msg.externalId);
+    return anamnesisEditMenu(ctx);
+  }
+  const base = (draft.base ?? {}) as Record<string, AnswerValue>;
+  const edited = (draft.answers ?? {}) as Record<string, AnswerValue>;
+
+  const step = nextStepInSection(section, { ...base, ...edited }, new Set(Object.keys(edited)));
+  if (!step) return anamnesisEditMenu(ctx);
+
+  const parsed = step.parse(input);
+  if ('error' in parsed) {
+    return [
+      { text: `${parsed.error}${step.hint ? `\n_${step.hint}_` : ''}`, parseMode: 'markdown', buttons: step.buttons },
+    ];
+  }
+
+  edited[step.id] = parsed.value;
+  const next = nextStepInSection(section, { ...base, ...edited }, new Set(Object.keys(edited)));
+
+  if (!next) {
+    await finishAnamnesisEdit(ctx, edited);
+    await clearState(msg.channel, msg.externalId);
+    return [
+      { text: '✅ Seção atualizada.', parseMode: 'plain' },
+      ...(await anamnesisEditMenu(ctx)),
+    ];
+  }
+
+  await setState(msg.channel, msg.externalId, `anamnesis-edit.${section.id}`, {
+    answers: edited,
+    base,
+  });
+  return [askStep(next.id)];
+}
+
+/**
+ * Grava uma nova versão da anamnese com apenas a seção editada: copia todos
+ * os campos da versão anterior (via `getLatestAnamnesis`), sobrescreve só os
+ * passos respondidos e não toca em `students` — identidade/preferências não
+ * entram no modo edição. Espelha o mecanismo de `finishAnamnesis`
+ * (insert direto em `anamneses` via supabase `db.from`), mas é uma função
+ * separada e NÃO grava medição de peso (`recordWeightOnDay` é só do
+ * onboarding/refazer completo — peso tem o caminho próprio `/peso`).
+ */
+async function finishAnamnesisEdit(
+  ctx: StudentContext,
+  edited: Record<string, AnswerValue>,
+): Promise<void> {
+  const prev = await getLatestAnamnesis(ctx.student.id);
+  const prevColumns: Record<string, unknown> = prev
+    ? {
+        weight_kg: prev.weight_kg,
+        activity_level: prev.activity_level,
+        goal: prev.goal,
+        training_days_per_week: prev.training_days_per_week,
+        has_chronic_condition: prev.has_chronic_condition,
+        chronic_conditions: prev.chronic_conditions,
+        takes_medication: prev.takes_medication,
+        medications: prev.medications,
+        food_allergies: prev.food_allergies,
+        dietary_restrictions: prev.dietary_restrictions,
+        injuries: prev.injuries,
+        is_pregnant_or_breastfeeding: prev.is_pregnant_or_breastfeeding,
+        has_eating_disorder_history: prev.has_eating_disorder_history,
+        success_definition: prev.success_definition,
+        has_existing_plan: prev.has_existing_plan,
+        existing_plan_source: prev.existing_plan_source,
+        diet_attempt_duration: prev.diet_attempt_duration,
+        meal_prep_minutes: prev.meal_prep_minutes,
+        primary_barrier: prev.primary_barrier,
+      }
+    : {};
+
+  const { anamnesisColumns } = splitAnswers(edited);
+  const columns: Record<string, unknown> = { ...prevColumns, ...anamnesisColumns };
+  const raw = { ...(prev?.answers ?? {}), ...edited };
+
+  unwrap(
+    await db
+      .from('anamneses')
+      .insert({
+        student_id: ctx.student.id,
+        version: (prev?.version ?? 0) + 1,
+        answers: raw,
+        ...columns,
+        completed_at: new Date().toISOString(),
+      })
+      .select('id')
+      .single(),
+  );
+
+  logger.info({ studentId: ctx.student.id, version: (prev?.version ?? 0) + 1 }, 'anamnese editada por seção');
 }

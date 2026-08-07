@@ -10,9 +10,10 @@ import { BillingProviderDeniedError, withWhisperReservation } from '../billing/a
 import { WhisperNotConfiguredError } from '../whisper/adapter.js';
 import { downloadMedia } from '../repos/media.js';
 import { welcome, mainMenu, helpText, hasCompletedAnamnesis } from './menu.js';
-import { startCommand, startAnamnesis, continueAnamnesis } from './onboarding.js';
+import { startCommand, startAnamnesis, continueAnamnesis, startAnamnesisEdit, startAnamnesisEditSection, continueAnamnesisEdit } from './onboarding.js';
 import {
   showProfile, manageSubscription, showProducts, startCheckout, confirmDeletion, deleteMyData,
+  startIdentityEdit, continueIdentityEdit,
 } from './account.js';
 import {
   MEASURE_SEQUENCE, measurementChoice, startAnthropometric, measurePrompt, continueMeasure,
@@ -152,19 +153,32 @@ async function route(
     case lower === '/start' || lower === '/comecar' || lower === '/começar':
       return startCommand(ctx, msg);
 
-    case lower === 'aceito' || input === 'accept:terms':
+    case lower === 'aceito' || input === 'accept:terms': {
       await acceptTerms(ctx.student.id);
       if (await hasCompletedAnamnesis(ctx.student.id)) return [mainMenu(ctx)];
+      // acceptTerms grava no banco mas não muda o `ctx` já carregado nesta
+      // mensagem — sem recarregar, startAnamnesis vê terms_accepted_at ainda
+      // nulo (valor de antes da gravação) e devolve welcome() de novo em vez
+      // de abrir a anamnese. Só o segundo toque em "Aceito" (que carrega um
+      // `ctx` novo, já com a gravação) funcionava antes deste fix.
+      const refreshed = await findStudentByChannel(msg.channel, msg.externalId);
       return [
         { text: '✅ Registrado, obrigado.', parseMode: 'plain' },
-        ...(await startAnamnesis(ctx, msg)),
+        ...(await startAnamnesis(refreshed ?? ctx, msg)),
       ];
+    }
 
     case lower === '/menu' || input === 'menu:main':
       return [mainMenu(ctx)];
 
     case lower === '/anamnese' || input === 'menu:anamnesis':
+      // Etapa 9: quem já completou a anamnese não re-pergunta identidade —
+      // abre o modo edição por seções. Quem nunca completou segue o wizard.
+      if (await hasCompletedAnamnesis(ctx.student.id)) return startAnamnesisEdit(ctx, msg);
       return startAnamnesis(ctx, msg);
+
+    case input.startsWith('anamnesis-edit.'):
+      return startAnamnesisEditSection(ctx, msg, input.slice('anamnesis-edit.'.length));
 
     case lower === '/peso' || input === 'menu:weight':
       await setState(msg.channel, msg.externalId, 'measure.weight', {});
@@ -247,6 +261,9 @@ async function route(
 
     case lower === '/perfil' || input === 'menu:profile':
       return showProfile(ctx);
+
+    case input === 'account:edit_identity':
+      return startIdentityEdit(ctx, msg);
 
     case lower === '/planos' || input === 'menu:products':
       return showProducts(ctx);
@@ -335,6 +352,12 @@ async function continueFlow(
 ): Promise<OutboundMessage[]> {
   if (step.startsWith('anamnesis.')) {
     return continueAnamnesis(ctx, msg, input, step.slice('anamnesis.'.length), draft);
+  }
+  if (step.startsWith('anamnesis-edit.')) {
+    return continueAnamnesisEdit(ctx, msg, input, step.slice('anamnesis-edit.'.length), draft);
+  }
+  if (step.startsWith('account:edit_identity.')) {
+    return continueIdentityEdit(ctx, msg, input, step.slice('account:edit_identity.'.length), draft);
   }
   if (step.startsWith('measure.')) {
     return continueMeasure(ctx, msg, input, step.slice('measure.'.length), draft);

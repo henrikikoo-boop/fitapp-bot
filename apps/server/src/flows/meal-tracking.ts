@@ -10,6 +10,7 @@ import { BillingProviderDeniedError } from '../billing/ai-gate.js';
 import { canLogMealPhoto } from '../billing/plans.js';
 import { storeProgressPhoto } from '../repos/media.js';
 import { mainMenu } from './menu.js';
+import { sendProcessingStatus } from './processing-status.js';
 
 export async function startMealPhoto(ctx: StudentContext, msg: InboundMessage): Promise<OutboundMessage[]> {
   if (!(await canLogMealPhoto(ctx.student))) {
@@ -36,6 +37,9 @@ export async function continueMealPhoto(ctx: StudentContext, msg: InboundMessage
   await clearState(msg.channel, msg.externalId);
 
   const { path, hash } = await storeProgressPhoto(ctx.student.id, msg.channel, media.providerId);
+
+  await sendProcessingStatus(msg.channel, msg.externalId, '🔎 Analisando sua refeição...');
+
   let result;
   try {
     result = await analyzeMealPhoto({

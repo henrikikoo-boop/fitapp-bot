@@ -131,6 +131,42 @@ export async function listMeasurements(studentId: string, limit = 50): Promise<M
   `)).rows as unknown as Measurement[];
 }
 
+export async function latestMeasurement(studentId: string): Promise<Measurement | null> {
+  const row = (await getDrizzleConnection().db.execute(sql`
+    select * from measurements where student_id = ${studentId}
+    order by measured_at desc limit 1
+  `)).rows[0] as unknown as Measurement | undefined;
+  return row ?? null;
+}
+
+export async function firstMeasurement(studentId: string): Promise<Measurement | null> {
+  const row = (await getDrizzleConnection().db.execute(sql`
+    select * from measurements where student_id = ${studentId}
+    order by measured_at asc limit 1
+  `)).rows[0] as unknown as Measurement | undefined;
+  return row ?? null;
+}
+
+/**
+ * Garante um ponto de peso na série canônica `measurements` naquele dia,
+ * sem duplicar quando já existe medição em `measured_at::date`. Usado pelos
+ * caminhos que gravam peso fora do /peso (check-in da API e anamnese refeita)
+ * para que o registro seja idempotente e a série continue sendo a fonte única.
+ */
+export async function recordWeightOnDay(
+  studentId: string,
+  weightKg: number,
+  referenceDate: string,
+): Promise<Measurement | null> {
+  const existing = await getDrizzleConnection().db.execute(sql`
+    select 1 from measurements
+    where student_id = ${studentId} and measured_at::date = ${referenceDate}::date
+    limit 1
+  `);
+  if (existing.rows.length > 0) return null;
+  return recordMeasurement({ studentId, weightKg, measuredAt: `${referenceDate}T12:00:00.000Z` });
+}
+
 export interface CheckinInput {
   studentId: string;
   referenceDate: string;
@@ -181,6 +217,13 @@ export async function upsertCheckin(input: CheckinInput): Promise<Checkin> {
         water_liters = coalesce(excluded.water_liters, student_daily_metrics.water_liters),
         updated_at = now()
     `);
+  }
+
+  // Write-through para a série canônica de peso: o peso do check-in vira um
+  // ponto de `measurements` na data de referência. Dedupe por dia — reenviar
+  // o mesmo check-in não duplica medição.
+  if (typeof input.weightKg === 'number') {
+    await recordWeightOnDay(input.studentId, input.weightKg, input.referenceDate);
   }
 
   return row;

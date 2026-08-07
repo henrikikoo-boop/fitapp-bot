@@ -1,5 +1,6 @@
 import { config } from '../config.js';
 import { db, unwrap } from '../lib/db.js';
+import { UserFacingError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { fetchIpv4WithRetry } from '../lib/http.js';
 import { metrics } from '../observability/metrics.js';
@@ -101,7 +102,14 @@ export function estimateWhisperCostUsdMicros(durationSeconds: number): number {
   return Math.round(costUsd * 1_000_000);
 }
 
-export class AiUnavailableError extends Error {
+/**
+ * Estende UserFacingError (não Error puro) — sua mensagem já é escrita pra
+ * aparecer no chat ("limite diário atingido", "IA sobrecarregada" etc.).
+ * Sem isso, toUserMessage() não reconhece a classe e troca a mensagem
+ * específica pela genérica "Tive um problema aqui do meu lado", mesmo em
+ * catch blocks que já tratam AiUnavailableError explicitamente.
+ */
+export class AiUnavailableError extends UserFacingError {
   constructor(message: string, readonly retryable = false) {
     super(message);
     this.name = 'AiUnavailableError';

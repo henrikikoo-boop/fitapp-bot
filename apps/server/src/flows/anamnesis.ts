@@ -43,6 +43,10 @@ export interface AnamnesisStep {
   column?: string;
   /** Pula o passo conforme o que já foi respondido. */
   skipIf?: (answers: Record<string, AnswerValue>) => boolean;
+  /** Seção de edição (Etapa 9): passos com a mesma `section` formam um bloco
+   *  editável isolado no menu de `/anamnese` para quem já completou o wizard.
+   *  Passos sem section (identidade e preferências) ficam fora do modo edição. */
+  section?: string;
 }
 
 const YES_NO: ReplyButton[] = [
@@ -206,6 +210,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
       'Escolhe um dos objetivos.',
     ),
     column: 'goal',
+    section: 'goal',
   },
   {
     id: 'activity_level',
@@ -227,6 +232,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
       'Escolhe uma das opções.',
     ),
     column: 'activity_level',
+    section: 'goal',
   },
   {
     id: 'training_days_per_week',
@@ -237,6 +243,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
       return { value: n };
     },
     column: 'training_days_per_week',
+    section: 'goal',
   },
   {
     id: 'has_chronic_condition',
@@ -246,6 +253,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
     buttons: YES_NO,
     parse: parseYesNo,
     column: 'has_chronic_condition',
+    section: 'health',
   },
   {
     id: 'chronic_conditions',
@@ -253,6 +261,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
     parse: parseList,
     column: 'chronic_conditions',
     skipIf: (a) => a.has_chronic_condition !== true,
+    section: 'health',
   },
   {
     id: 'takes_medication',
@@ -260,6 +269,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
     buttons: YES_NO,
     parse: parseYesNo,
     column: 'takes_medication',
+    section: 'health',
   },
   {
     id: 'medications',
@@ -267,6 +277,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
     parse: parseList,
     column: 'medications',
     skipIf: (a) => a.takes_medication !== true,
+    section: 'health',
   },
   {
     id: 'food_allergies',
@@ -275,6 +286,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
       'ou responda *não*.',
     parse: parseList,
     column: 'food_allergies',
+    section: 'diet',
   },
   {
     id: 'dietary_restrictions',
@@ -283,6 +295,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
       '(vegetariano, vegano, sem porco, etc.) Responda *não* se não houver.',
     parse: parseList,
     column: 'dietary_restrictions',
+    section: 'diet',
   },
   {
     id: 'injuries',
@@ -291,6 +304,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
       'Liste separando por vírgula, ou responda *não*.',
     parse: parseList,
     column: 'injuries',
+    section: 'health',
   },
   {
     id: 'is_pregnant_or_breastfeeding',
@@ -309,6 +323,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
     buttons: YES_NO,
     parse: parseYesNo,
     column: 'has_eating_disorder_history',
+    section: 'health',
   },
 
   // Bloco 2 — Objetivo (cadia-refactor.md §4). `goal` já está acima; isto é o
@@ -326,6 +341,7 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
       return { value: text.slice(0, 300) };
     },
     column: 'success_definition',
+    section: 'commitment',
   },
 
   // Bloco 3 — Situação atual (cadia-refactor.md §4).
@@ -444,6 +460,64 @@ export const ANAMNESIS_STEPS: AnamnesisStep[] = [
     parse: parseYesNo,
   },
 ];
+
+/**
+ * Catálogo de seções editáveis da anamnese (Etapa 9). Cada seção agrupa os
+ * passos que fazem sentido mudar com o tempo — a ordem preserva a sequência
+ * original do wizard. Identidade (`full_name`, `birth_date`, `sex`,
+ * `height_cm`) e preferências vivas ficam fora de propósito: não entram aqui.
+ */
+export interface AnamnesisSection {
+  id: string;
+  label: string;
+  steps: string[];
+}
+
+export const ANAMNESIS_SECTIONS: AnamnesisSection[] = [
+  {
+    id: 'goal',
+    label: '🎯 Objetivo e rotina',
+    steps: ['goal', 'activity_level', 'training_days_per_week'],
+  },
+  {
+    id: 'health',
+    label: '🏥 Saúde',
+    steps: [
+      'has_chronic_condition', 'chronic_conditions',
+      'takes_medication', 'medications',
+      'injuries', 'has_eating_disorder_history',
+    ],
+  },
+  {
+    id: 'diet',
+    label: '🍽️ Alimentação',
+    steps: ['food_allergies', 'dietary_restrictions'],
+  },
+  {
+    id: 'commitment',
+    label: '💬 Meu compromisso',
+    steps: ['success_definition'],
+  },
+];
+
+/**
+ * Próximo passo pendente de uma seção, na ordem do catálogo. Respeita o
+ * `skipIf` de cada passo (avaliado contra as respostas já conhecidas, base +
+ * edição atual) e ignora o que já foi respondido nesta sessão de edição.
+ */
+export function nextStepInSection(
+  section: AnamnesisSection,
+  answers: Record<string, AnswerValue>,
+  done: Set<string>,
+): AnamnesisStep | null {
+  for (const stepId of section.steps) {
+    if (done.has(stepId)) continue;
+    const step = stepById(stepId);
+    if (!step || step.skipIf?.(answers)) continue;
+    return step;
+  }
+  return null;
+}
 
 export function nextStep(
   answers: Record<string, AnswerValue>,

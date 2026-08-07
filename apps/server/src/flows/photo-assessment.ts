@@ -1,5 +1,6 @@
 import { config, features } from '../config.js';
 import { AI_DISCLAIMER_SHORT } from '../domain/guardrails.js';
+import { db } from '../lib/db.js';
 import { DomainError, ForbiddenError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import type { InboundMessage, OutboundMessage } from '../messaging/types.js';
@@ -13,7 +14,9 @@ import {
   BODY_GUIDE_LABELS, bodyGuidePath, removeProgressPhoto, signedPhotoUrl,
   storeBodyGuidePhoto, storeProgressPhoto, BODY_EVOLUTION_BUCKET,
 } from '../repos/media.js';
+import { listMeasurements } from '../repos/tracking.js';
 import { mainMenu } from './menu.js';
+import { sendProcessingStatus } from './processing-status.js';
 
 // -----------------------------------------------------------------------------
 // Avaliação corporal por foto
@@ -44,6 +47,37 @@ const PHOTO_QUALITY_CHECK_LABELS: Readonly<Record<string, string>> = {
 
 /** Ordem obrigatória das 4 fotos da avaliação corporal. */
 const PHOTO_ASSESS_SEQUENCE: readonly string[] = ['frente', 'costas', 'lateral-esquerda', 'lateral-direita'];
+
+/** Há medida (antropométrica ou peso) registrada nos últimos ~7 dias? Só leitura, best-effort. */
+async function hasRecentMeasurement(studentId: string, days = 7): Promise<boolean> {
+  try {
+    const latest = (await listMeasurements(studentId, 1))[0];
+    if (!latest) return false;
+    const at = new Date(latest.measured_at).getTime();
+    return Number.isFinite(at) && Date.now() - at <= days * 86_400_000;
+  } catch (err) {
+    logger.debug({ err }, 'consulta de medidas recentes falhou (ignorada)');
+    return false;
+  }
+}
+
+/** Há avaliação de dobras (Pollock 7) nos últimos ~7 dias? Só leitura, best-effort. */
+async function hasRecentSkinfold(studentId: string, days = 7): Promise<boolean> {
+  try {
+    const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    const { data } = await db
+      .from('skinfold_assessments')
+      .select('measured_at')
+      .eq('student_id', studentId)
+      .gte('measured_at', since)
+      .limit(1)
+      .maybeSingle();
+    return data !== null && data !== undefined;
+  } catch (err) {
+    logger.debug({ err }, 'consulta de dobras recentes falhou (ignorada)');
+    return false;
+  }
+}
 
 function confidenceLabel(level: 'low' | 'medium' | 'high'): string {
   return { low: 'baixa', medium: 'média', high: 'alta' }[level];
@@ -130,6 +164,8 @@ export async function continuePhotoAssessment(
 
   const { path } = await storeProgressPhoto(ctx.student.id, msg.channel, msg.media.providerId);
 
+  await sendProcessingStatus(msg.channel, msg.externalId, '🔎 Validando a foto...');
+
   const quality = await validateAssessmentPhoto({
     storagePath: path,
     expectedLabel: PHOTO_QUALITY_CHECK_LABELS[stepKey] ?? stepKey,
@@ -178,6 +214,8 @@ async function runPhotoAssessment(
       },
     ];
   }
+
+  await sendProcessingStatus(msg.channel, msg.externalId, '🤖 Analisando suas 4 fotos...');
 
   let result;
   try {
@@ -258,7 +296,25 @@ async function runPhotoAssessment(
 
   lines.push('', AI_DISCLAIMER_SHORT);
 
-  return [{ text: lines.join('\n'), parseMode: 'markdown' }, mainMenu(ctx)];
+  const messages: OutboundMessage[] = [{ text: lines.join('\n'), parseMode: 'markdown' }];
+
+  if (!(await hasRecentSkinfold(ctx.student.id))) {
+    messages.push({
+      text: '💡 As dobras subcutâneas (Pollock 7) são o que mais aumentam a precisão dessa estimativa.',
+      parseMode: 'plain',
+    });
+  }
+
+  if (!(await hasRecentMeasurement(ctx.student.id))) {
+    messages.push({
+      text: '📏 Quer registrar as medidas também? Foto + medidas dá uma leitura mais completa.',
+      parseMode: 'plain',
+      buttons: [{ label: '📏 Registrar medidas', data: 'measure:anthropometric' }],
+    });
+  }
+
+  messages.push(mainMenu(ctx));
+  return messages;
 }
 
 // -----------------------------------------------------------------------------

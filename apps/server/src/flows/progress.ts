@@ -22,6 +22,7 @@ import { listAdherenceEvents } from '../repos/adherence.js';
 import { listWeeklyMetrics } from '../repos/weekly-metrics.js';
 import { getActivePlan } from '../repos/plans.js';
 import { generateProgressSummary } from '../ai/generate.js';
+import { sendProcessingStatus } from './processing-status.js';
 
 export async function showProgress(ctx: StudentContext): Promise<OutboundMessage[]> {
   const periodDays = 30;
@@ -361,6 +362,8 @@ export async function aiSummary(ctx: StudentContext, operationId?: string): Prom
     listMeasurements(ctx.student.id, 100),
   ]);
   const stats = computeProgress(checkins, measurements, periodDays);
+
+  await sendProcessingStatus(ctx.channel.kind, ctx.channel.external_id, '✍️ Escrevendo sua leitura de progresso...');
 
   const summary = await generateProgressSummary(
     {

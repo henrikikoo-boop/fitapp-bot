@@ -111,13 +111,73 @@ export async function setState(
     insert into conversation_states (kind, external_id, step, draft, expires_at, updated_at)
     values (${kind}, ${externalId}, ${step}, ${JSON.stringify(draft)}::jsonb, ${expiresAt}, now())
     on conflict (kind, external_id) do update set
-      step = excluded.step, draft = excluded.draft,
+      step = excluded.step,
+      -- o id da última mensagem de menu sobrevive a qualquer estado do wizard.
+      -- jsonb_set com terceiro argumento NULL devolve NULL pro jsonb inteiro
+      -- (não "sem essa chave") — sem o CASE aqui, todo setState numa conversa
+      -- que ainda não tem lastMenuMessageId zera o draft inteiro (perde o
+      -- wizard em andamento) em vez de só deixar de gravar o campo ausente.
+      draft = excluded.draft || case
+        when coalesce(excluded.draft->'lastMenuMessageId', conversation_states.draft->'lastMenuMessageId') is not null
+          then jsonb_build_object('lastMenuMessageId', coalesce(excluded.draft->'lastMenuMessageId', conversation_states.draft->'lastMenuMessageId'))
+        else '{}'::jsonb
+      end,
       expires_at = excluded.expires_at, updated_at = excluded.updated_at
   `);
 }
 
 export async function clearState(kind: ChannelKind, externalId: string): Promise<void> {
-  await getDrizzleConnection().db.execute(sql`delete from conversation_states where kind = ${kind} and external_id = ${externalId}`);
+  // Reset do fluxo, mas o id do menu antigo é preservado para o adapter
+  // conseguir remover os botões na próxima mensagem enviada ao chat.
+  await getDrizzleConnection().db.execute(sql`
+    update conversation_states
+    set step = 'idle',
+        draft = case when (draft->'lastMenuMessageId') is not null
+                     then jsonb_build_object('lastMenuMessageId', draft->'lastMenuMessageId')
+                     else '{}'::jsonb end,
+        expires_at = ${new Date(Date.now() + STATE_TTL_MS).toISOString()},
+        updated_at = now()
+    where kind = ${kind} and external_id = ${externalId}
+      and (draft->'lastMenuMessageId') is not null
+  `);
+  await getDrizzleConnection().db.execute(sql`
+    delete from conversation_states
+    where kind = ${kind} and external_id = ${externalId}
+      and (draft->'lastMenuMessageId') is null
+  `);
+}
+
+/** message_id (Telegram) da última mensagem com botões enviada ao chat. */
+export async function getLastMenuMessageId(kind: ChannelKind, externalId: string): Promise<string | null> {
+  const result = await getDrizzleConnection().db.execute(sql`
+    select draft->>'lastMenuMessageId' as id
+    from conversation_states
+    where kind = ${kind} and external_id = ${externalId}
+    limit 1
+  `);
+  const row = result.rows[0] as { id: string | null } | undefined;
+  return row?.id ?? null;
+}
+
+export async function setLastMenuMessageId(kind: ChannelKind, externalId: string, messageId: string): Promise<void> {
+  const expiresAt = new Date(Date.now() + STATE_TTL_MS).toISOString();
+  await getDrizzleConnection().db.execute(sql`
+    insert into conversation_states (kind, external_id, step, draft, expires_at, updated_at)
+    values (${kind}, ${externalId}, 'idle',
+            jsonb_build_object('lastMenuMessageId', to_jsonb(${messageId}::text)),
+            ${expiresAt}, now())
+    on conflict (kind, external_id) do update set
+      draft = jsonb_set(conversation_states.draft, '{lastMenuMessageId}', to_jsonb(${messageId}::text), true),
+      expires_at = ${expiresAt}, updated_at = now()
+  `);
+}
+
+export async function clearLastMenuMessageId(kind: ChannelKind, externalId: string): Promise<void> {
+  await getDrizzleConnection().db.execute(sql`
+    update conversation_states
+    set draft = draft - 'lastMenuMessageId', updated_at = now()
+    where kind = ${kind} and external_id = ${externalId}
+  `);
 }
 
 export async function logMessage(input: {

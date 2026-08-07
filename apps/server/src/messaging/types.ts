@@ -54,4 +54,14 @@ export interface ChannelAdapter {
   send(externalId: string, message: OutboundMessage): Promise<{ providerMessageId?: string }>;
   /** Retorna false quando o canal está fora da janela permitida (WhatsApp 24h). */
   canSendFreeform(externalId: string): Promise<boolean>;
+  /**
+   * Indicador leve de "processando" exibido pelo canal (Telegram:
+   * sendChatAction 'typing'). Opcional — WhatsApp/Evolution não têm
+   * equivalente direto; flows usam com `?.`.
+   */
+  sendChatAction?(externalId: string, action: 'typing'): Promise<void>;
+  /** Substitui o texto de uma mensagem já enviada. Opcional (no-op ok). */
+  editMessageText?(externalId: string, messageId: string, text: string, parseMode?: 'plain' | 'markdown'): Promise<void>;
+  /** Remove (ou troca) o teclado inline de uma mensagem já enviada. Opcional (no-op ok). */
+  editMessageReplyMarkup?(externalId: string, messageId: string, buttons?: ReplyButton[]): Promise<void>;
 }
