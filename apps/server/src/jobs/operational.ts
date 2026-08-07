@@ -25,7 +25,8 @@ export function createOperationalJobAdapter(queue: JobQueue = createQueueInfrast
   const enqueue = (name: string, input: OperationalJobInput, options?: JobsOptions): Promise<QueueResult> =>
     queue.enqueue(name, input, {
       ...options,
-      jobId: options?.jobId ?? `${name}:${input.dedupeKey ?? input.operationId}`,
+      // BullMQ proíbe ":" em jobId customizado — "-" no lugar.
+      jobId: options?.jobId ?? `${name}-${input.dedupeKey ?? input.operationId}`,
     });
 
   return {
@@ -47,7 +48,8 @@ export type OperationalJobHandler = (input: Record<string, unknown>) => Promise<
  */
 export function createOperationalWorker(handlers: Partial<Record<keyof typeof OPERATIONAL_JOB_NAMES, OperationalJobHandler>>) {
   if (!featuresQueueEnabled()) return null;
-  const deadLetterQueue = new Queue(`${config.REDIS_QUEUE_NAME}:dlq`, {
+  // BullMQ proíbe ":" em nome de fila — "-" no lugar (mesma regra de jobs/queue.ts e worker.ts).
+  const deadLetterQueue = new Queue(`${config.REDIS_QUEUE_NAME}-dlq`, {
     connection: { url: config.REDIS_URL! },
     defaultJobOptions: { attempts: 1, removeOnFail: false },
   });
@@ -64,7 +66,8 @@ export function createOperationalWorker(handlers: Partial<Record<keyof typeof OP
   worker.on('completed', (job) => metrics.increment('jobs_completed_total', { job_type: job.name }));
   worker.on('failed', (job, error) => {
     if (job && job.attemptsMade >= (job.opts.attempts ?? 5)) {
-      void deadLetterQueue.add(job.name, { ...minimalJobPayload(job.data), reason: error.name.slice(0, 80) }, { jobId: job.id ? `dlq:${job.id}` : undefined })
+      // BullMQ proíbe ":" em jobId customizado — "-" no lugar.
+      void deadLetterQueue.add(job.name, { ...minimalJobPayload(job.data), reason: error.name.slice(0, 80) }, { jobId: job.id ? `dlq-${job.id}` : undefined })
         .then(() => metrics.increment('jobs_dead_lettered_total', { job_type: job.name }))
         .catch(() => metrics.increment('jobs_dead_letter_failures_total', { job_type: job.name }));
     } else {

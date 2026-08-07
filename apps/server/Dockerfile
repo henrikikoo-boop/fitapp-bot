@@ -43,10 +43,15 @@ ENV NODE_ENV=production
 # Não roda como root.
 RUN addgroup -g 1001 app && adduser -u 1001 -G app -s /bin/sh -D app
 
-# Em monorepo com workspaces as deps ficam hoisted em /app/node_modules —
-# apps/server/node_modules normalmente não existe.
+# Em monorepo com workspaces as deps ficam hoisted em /app/node_modules,
+# mas nem sempre: peer deps opcionais (ex.: drizzle-orm, que lista
+# @opentelemetry/api e uma dezena de outros drivers como peer opcional) fazem
+# o npm aninhar o pacote em apps/server/node_modules em vez de subir pra raiz.
+# Copiar só a raiz deixa esses pacotes de fora silenciosamente — só quebra em
+# runtime (ERR_MODULE_NOT_FOUND), não no build.
 COPY --from=build --chown=app:app /app/node_modules ./node_modules
 COPY --from=build --chown=app:app /app/package.json ./
+COPY --from=build --chown=app:app /app/apps/server/node_modules ./apps/server/node_modules
 COPY --from=build --chown=app:app /app/packages/contracts ./packages/contracts
 COPY --from=build --chown=app:app /app/packages/domain-core ./packages/domain-core
 COPY --from=build --chown=app:app /app/packages/sdk ./packages/sdk

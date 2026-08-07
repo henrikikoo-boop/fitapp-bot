@@ -17,7 +17,8 @@ export function createNonCriticalJobAdapter(queue: JobQueue = createQueueInfrast
     ): Promise<QueueResult> {
       return queue.enqueue(REPORT_SNAPSHOT_REFRESH_JOB, input, {
         ...options,
-        jobId: options?.jobId ?? `${REPORT_SNAPSHOT_REFRESH_JOB}:${input.coachId}:${input.reportKind}`,
+        // BullMQ proíbe ":" em jobId customizado — "-" no lugar.
+        jobId: options?.jobId ?? `${REPORT_SNAPSHOT_REFRESH_JOB}-${input.coachId}-${input.reportKind}`,
       });
     },
   };

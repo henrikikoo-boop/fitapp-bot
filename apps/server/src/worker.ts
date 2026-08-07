@@ -20,8 +20,10 @@ import { enterTraceContext, startSpan } from './lib/trace.js';
 
 dns.setDefaultResultOrder('ipv4first');
 
+// BullMQ proíbe ":" em nome de fila (usa como delimitador interno de chave
+// Redis) — precisa bater exatamente com jobs/queue.ts, que usa "-".
 function queueName(name: string): string {
-  return `${config.REDIS_QUEUE_NAME}:${name}`;
+  return `${config.REDIS_QUEUE_NAME}-${name}`;
 }
 
 async function main(): Promise<void> {
@@ -87,8 +89,8 @@ async function main(): Promise<void> {
   const outboundQueue = new Queue(outboundName, { connection: { url: config.REDIS_URL } });
   // Falhas permanentes (tentativas esgotadas) nunca devem só desaparecer da
   // fila principal — ficam inspecionáveis aqui, separadas por origem.
-  const inboundDlq = new Queue(`${inboundName}:dlq`, { connection: { url: config.REDIS_URL } });
-  const outboundDlq = new Queue(`${outboundName}:dlq`, { connection: { url: config.REDIS_URL } });
+  const inboundDlq = new Queue(`${inboundName}-dlq`, { connection: { url: config.REDIS_URL } });
+  const outboundDlq = new Queue(`${outboundName}-dlq`, { connection: { url: config.REDIS_URL } });
   const depthTimer = setInterval(() => void observeDepth(inboundQueue, outboundQueue), 5_000);
   depthTimer.unref();
 
@@ -131,12 +133,27 @@ async function main(): Promise<void> {
 }
 
 async function waitForChatSlot(redis: Redis, chatId: string): Promise<void> {
+  // `enableOfflineQueue: false` rejeita comando emitido antes do handshake
+  // terminar (não é "Redis fora do ar", é a corrida do cold start) — só
+  // custa alguma coisa na primeira chamada, depois `status` já é 'ready'.
+  await ensureRedisReady(redis);
   const key = `fitapp:telegram-chat-throttle:${chatId}`;
   while (true) {
     const acquired = await redis.set(key, '1', 'PX', 1_000, 'NX');
     if (acquired === 'OK') return;
     await delay(100);
   }
+}
+
+async function ensureRedisReady(redis: Redis): Promise<void> {
+  if (redis.status === 'ready') return;
+  await new Promise<void>((resolve, reject) => {
+    const onReady = () => { cleanup(); resolve(); };
+    const onError = (err: Error) => { cleanup(); reject(err); };
+    const cleanup = () => { redis.off('ready', onReady); redis.off('error', onError); };
+    redis.once('ready', onReady);
+    redis.once('error', onError);
+  });
 }
 
 async function observeDepth(inbound: Queue, outbound: Queue): Promise<void> {

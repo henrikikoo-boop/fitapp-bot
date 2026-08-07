@@ -30,6 +30,12 @@ export async function withConversationLock<T>(
   if (!config.REDIS_URL) return operation();
 
   const redis = getLockRedis();
+  // `enableOfflineQueue: false` é fail-fast de propósito (não queremos um
+  // lock de conversa esperando indefinidamente com o Redis fora do ar), mas
+  // isso também rejeita o primeiro comando de um processo recém-iniciado, se
+  // ele chegar antes do handshake terminar — não é "Redis indisponível", é
+  // só a corrida do cold start. Sincroniza com o estado real da conexão.
+  await ensureRedisReady(redis);
   const token = randomUUID();
   const key = `fitapp:conversation-lock:${kind}:${externalId}`;
   const acquired = await redis.set(key, token, 'PX', config.CONVERSATION_LOCK_TTL_MS, 'NX');
@@ -61,6 +67,18 @@ function getLockRedis(): Redis {
     });
   }
   return lockRedis;
+}
+
+/** Sem custo depois da primeira chamada: `status` já fica 'ready' e resolve na hora. */
+async function ensureRedisReady(redis: Redis): Promise<void> {
+  if (redis.status === 'ready') return;
+  await new Promise<void>((resolve, reject) => {
+    const onReady = () => { cleanup(); resolve(); };
+    const onError = (err: Error) => { cleanup(); reject(err); };
+    const cleanup = () => { redis.off('ready', onReady); redis.off('error', onError); };
+    redis.once('ready', onReady);
+    redis.once('error', onError);
+  });
 }
 
 export async function getState(

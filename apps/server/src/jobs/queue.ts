@@ -124,7 +124,10 @@ export function createQueueInfrastructure(options: QueueInfrastructureOptions = 
     },
   } as QueueOptions;
   const queue = new Queue(options.queueName ?? config.REDIS_QUEUE_NAME, queueOptions);
-  const deadLetterQueue = new Queue(`${options.queueName ?? config.REDIS_QUEUE_NAME}:dlq`, {
+  // BullMQ proíbe ":" em nome de fila (usa como delimitador interno de chave
+  // Redis) — "-" no lugar, tanto aqui quanto em worker.ts, que precisa
+  // construir o mesmo nome para consumir a fila certa.
+  const deadLetterQueue = new Queue(`${options.queueName ?? config.REDIS_QUEUE_NAME}-dlq`, {
     connection: { url: redisUrl },
     defaultJobOptions: { attempts: 1, removeOnComplete: 100, removeOnFail: false },
   });
@@ -221,13 +224,13 @@ export function createMessageQueueInfrastructure(options: {
   const inbound = createQueueInfrastructure({
     enabled: true,
     redisUrl,
-    queueName: `${prefix}:${INBOUND_QUEUE_NAME}`,
+    queueName: `${prefix}-${INBOUND_QUEUE_NAME}`,
     payloadMode: 'full',
   });
   const outboundTelegram = createQueueInfrastructure({
     enabled: true,
     redisUrl,
-    queueName: `${prefix}:${OUTBOUND_TELEGRAM_QUEUE_NAME}`,
+    queueName: `${prefix}-${OUTBOUND_TELEGRAM_QUEUE_NAME}`,
     limiter: { max: 30, duration: 1_000 },
     payloadMode: 'full',
   });
@@ -272,7 +275,8 @@ export function createMessageQueueInfrastructure(options: {
       // the stronger batch guarantee required by inbound processing.
       const entries = messages.map((message, index) => ({
         data: outboundPayload(externalId, message, receivedAt),
-        options: { ...jobOptions, jobId: jobOptions?.jobId ? `${jobOptions.jobId}:${index}` : undefined },
+        // BullMQ proíbe ":" em jobId customizado — "-" no lugar.
+        options: { ...jobOptions, jobId: jobOptions?.jobId ? `${jobOptions.jobId}-${index}` : undefined },
       }));
       if (outboundTelegram.enqueueBulk) {
         return outboundTelegram.enqueueBulk(OUTBOUND_TELEGRAM_JOB, entries);

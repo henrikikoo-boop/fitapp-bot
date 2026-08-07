@@ -91,7 +91,8 @@ async function processInboundMessage(msg: InboundMessage): Promise<void> {
         const queued = await getMessageQueues().enqueueOutboundTelegramBatch(
           msg.externalId,
           replies,
-          { jobId: `reply:${msg.channel}:${msg.providerMessageId ?? randomUUID()}` },
+          // BullMQ proíbe ":" em jobId customizado — "-" no lugar.
+          { jobId: `reply-${msg.channel}-${msg.providerMessageId ?? randomUUID()}` },
           msg.receivedAt.toISOString(),
         );
         if (queued.length !== replies.length || queued.some((result) => !result.queued)) {
@@ -148,8 +149,9 @@ async function dispatchInboundMessage(msg: InboundMessage): Promise<boolean> {
     void processInBackground(msg);
     return true;
   }
+  // BullMQ proíbe ":" em jobId customizado — "-" no lugar.
   const result = await getMessageQueues().enqueueInbound(msg, {
-    jobId: `inbound:${msg.channel}:${msg.providerMessageId ?? `${msg.externalId}:${msg.receivedAt.getTime()}`}`,
+    jobId: `inbound-${msg.channel}-${msg.providerMessageId ?? `${msg.externalId}-${msg.receivedAt.getTime()}`}`,
   });
   return result.queued;
 }
