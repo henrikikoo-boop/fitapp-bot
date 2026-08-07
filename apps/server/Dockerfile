@@ -5,6 +5,13 @@ FROM node:22-alpine AS build
 
 WORKDIR /app
 
+# O Chromium baixado pelo puppeteer (postinstall) é linkado contra glibc e não
+# roda de forma confiável no musl do Alpine, além de nunca sobreviver à troca
+# de estágio do build (fica em ~/.cache do usuário do estágio de build, que
+# não é copiado). O runtime usa o Chromium nativo do Alpine em vez disso —
+# pula o download aqui pra não gastar tempo/espaço com um binário descartado.
+ENV PUPPETEER_SKIP_DOWNLOAD=true
+
 # Copia só os manifests primeiro: a camada de dependências só é reconstruída
 # quando o package.json muda, não a cada alteração de código.
 COPY package.json package-lock.json ./
@@ -39,6 +46,11 @@ FROM node:22-alpine AS runtime
 
 WORKDIR /app
 ENV NODE_ENV=production
+
+# Chromium nativo do Alpine (musl) para o Puppeteer usar no lugar do binário
+# glibc que ele mesmo baixaria — ver nota no estágio de build.
+RUN apk add --no-cache chromium
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
 
 # Não roda como root.
 RUN addgroup -g 1001 app && adduser -u 1001 -G app -s /bin/sh -D app

@@ -203,13 +203,21 @@ export async function continueMeasure(
     })
     .join(' · ');
 
+  // Estado leve (não um passo real da sequência de dobras) só para que um
+  // "não" digitado aqui seja reconhecido como recusa em vez de cair no
+  // "não entendi" — antes disso o estado já vinha limpo neste ponto.
+  await setState(msg.channel, msg.externalId, 'skinfold.offer', { measurementId: measurement.id });
+
   return [
     { text: `✅ Registrado — ${summary}`, parseMode: 'plain' },
     ...(await weightFeedback(ctx)),
     {
       text: 'Também quer registrar as 7 dobras cutâneas de Pollock?',
       parseMode: 'plain',
-      buttons: [{ label: '📐 Registrar Pollock 7', data: `measure:skinfolds:${measurement.id}` }],
+      buttons: [
+        { label: '📐 Registrar Pollock 7', data: `measure:skinfolds:${measurement.id}` },
+        { label: 'Agora não', data: 'measure:skinfolds:decline' },
+      ],
     },
   ];
 }
@@ -248,6 +256,12 @@ function askSkinfold(stepKey: string): OutboundMessage {
   };
 }
 
+/** Palavras livres que valem como "não" nos convites opcionais do fluxo de medidas. */
+const DECLINE_WORDS = ['pular', 'skip', 'não', 'nao', 'n', 'cancelar', '-'];
+/** Palavras livres que valem como "sim" — além do botão, que também chega aqui
+ * porque o convite fica com estado ativo (necessário pro "não" funcionar). */
+const ACCEPT_WORDS = ['sim', 's', 'ok', 'quero', 'bora', 'vamos'];
+
 export async function continueSkinfold(
   ctx: StudentContext,
   msg: InboundMessage,
@@ -255,6 +269,38 @@ export async function continueSkinfold(
   stepKey: string,
   draft: Record<string, unknown>,
 ): Promise<OutboundMessage[]> {
+  // Convite pós-peso ("quer registrar Pollock 7?") — ainda não é um passo real
+  // da sequência de dobras, só existe pra reconhecer a recusa em texto livre.
+  // Como o estado fica ativo, o toque no botão "Registrar Pollock 7" também
+  // passa por aqui (não pelo switch principal) — daí aceitar o próprio
+  // callback data como sinal de "sim", junto das palavras livres.
+  if (stepKey === 'offer') {
+    const normalized = input.trim().toLowerCase();
+    const declined = input === 'measure:skinfolds:decline' || DECLINE_WORDS.includes(normalized);
+    const accepted = input.startsWith('measure:skinfolds:') || ACCEPT_WORDS.includes(normalized);
+    if (declined) {
+      await clearState(msg.channel, msg.externalId);
+      return [{ text: 'Sem problema, fica pra próxima.', parseMode: 'plain' }, mainMenu(ctx)];
+    }
+    if (accepted) {
+      await clearState(msg.channel, msg.externalId);
+      const measurementId = typeof draft.measurementId === 'string' ? draft.measurementId : undefined;
+      return startSkinfolds(ctx, msg, measurementId);
+    }
+    // Mantém o convite ativo — não assume nem sim nem não de um texto que não
+    // reconhece, só pede pra usar um dos botões (ou "não" mesmo, digitado).
+    return [
+      {
+        text: 'Não entendi. Toca em "Registrar Pollock 7" ou "Agora não" — ou só manda "não".',
+        parseMode: 'plain',
+        buttons: [
+          { label: '📐 Registrar Pollock 7', data: `measure:skinfolds:${draft.measurementId ?? ''}` },
+          { label: 'Agora não', data: 'measure:skinfolds:decline' },
+        ],
+      },
+    ];
+  }
+
   if (input === 'measure:skip' || ['pular', 'skip'].includes(input.trim().toLowerCase())) {
     await clearState(msg.channel, msg.externalId);
     return [
@@ -437,6 +483,59 @@ export async function continueCheckin(
         return [{ text: 'Um número de 1 a 5.', parseMode: 'plain' }];
       }
       data.energyLevel = n;
+      await setState(msg.channel, msg.externalId, 'checkin.water', { data });
+      return [
+        {
+          text: 'Quantos litros de água você bebeu hoje? (ou manda *pular*)',
+          parseMode: 'markdown',
+          buttons: [{ label: 'Pular', data: 'pular' }],
+        },
+      ];
+    }
+
+    // Água e sono são opcionais — quem não quer detalhar não deveria travar
+    // no check-in por isso. A sequência de água em "Hábitos" (domain/progress.ts)
+    // só existe se esses dois litros por dia forem gravados aqui.
+    case 'water': {
+      const v = input.trim().toLowerCase();
+      if (!['pular', 'skip', '-'].includes(v)) {
+        const liters = parseStrictMeasurementNumber(input);
+        if (liters === null || liters < 0 || liters > 15) {
+          return [
+            {
+              text: 'Preciso de um número de 0 a 15 (em litros), ou *pular*.',
+              parseMode: 'markdown',
+              buttons: [{ label: 'Pular', data: 'pular' }],
+            },
+          ];
+        }
+        data.waterLiters = liters;
+      }
+      await setState(msg.channel, msg.externalId, 'checkin.sleep', { data });
+      return [
+        {
+          text: 'Quantas horas você dormiu essa noite? (ou manda *pular*)',
+          parseMode: 'markdown',
+          buttons: [{ label: 'Pular', data: 'pular' }],
+        },
+      ];
+    }
+
+    case 'sleep': {
+      const v = input.trim().toLowerCase();
+      if (!['pular', 'skip', '-'].includes(v)) {
+        const hours = parseStrictMeasurementNumber(input);
+        if (hours === null || hours < 0 || hours > 24) {
+          return [
+            {
+              text: 'Preciso de um número de 0 a 24 (em horas), ou *pular*.',
+              parseMode: 'markdown',
+              buttons: [{ label: 'Pular', data: 'pular' }],
+            },
+          ];
+        }
+        data.sleepHours = hours;
+      }
       await setState(msg.channel, msg.externalId, 'checkin.notes', { data });
       return [
         {
@@ -461,6 +560,8 @@ export async function continueCheckin(
         dietAdherencePct,
         workoutCompleted: data.workoutCompleted as boolean | null,
         energyLevel: data.energyLevel as number,
+        waterLiters: (data.waterLiters as number | undefined) ?? null,
+        sleepHours: (data.sleepHours as number | undefined) ?? null,
         notes: (data.notes as string) ?? null,
       });
       await clearState(msg.channel, msg.externalId);

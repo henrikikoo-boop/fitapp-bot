@@ -121,10 +121,17 @@ function drizzleStudent(row: Record<string, unknown>): Student {
   };
 }
 
+/**
+ * "Aceito, vamos lá" é um único aceite que cobre termos, aviso de saúde e
+ * tratamento de dados — o texto de `welcome()` já é explícito sobre os três.
+ * `data_processing_consent_at` também é lido por `evaluateAiEligibility`
+ * (domain/guardrails.ts); não gravar aqui bloqueava toda geração de IA para
+ * quem nunca passou pelo app mobile (hoje, 100% do bot).
+ */
 export async function acceptTerms(studentId: string): Promise<void> {
   const now = new Date().toISOString();
   await getDrizzleConnection().db.execute(
-    sql`update students set terms_accepted_at = ${now}, health_disclaimer_ack_at = ${now} where id = ${studentId}`,
+    sql`update students set terms_accepted_at = ${now}, health_disclaimer_ack_at = ${now}, privacy_consent_at = ${now}, data_processing_consent_at = ${now} where id = ${studentId}`,
   );
 }
 

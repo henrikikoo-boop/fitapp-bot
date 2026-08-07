@@ -179,6 +179,12 @@ async function route(
     case input === 'measure:skinfolds':
       return startSkinfolds(ctx, msg);
 
+    // Só chega aqui se o estado do convite pós-peso já tiver expirado (ex.:
+    // toque num botão de mensagem antiga) — com o convite ativo, quem trata
+    // é continueSkinfold via o estado skinfold.offer.
+    case input === 'measure:skinfolds:decline':
+      return [{ text: 'Sem problema, fica pra próxima.', parseMode: 'plain' }, mainMenu(ctx)];
+
     case input.startsWith('measure:skinfolds:'):
       return startSkinfolds(ctx, msg, input.slice('measure:skinfolds:'.length));
 

@@ -20,6 +20,11 @@ async function getBrowser(): Promise<Browser> {
     browserPromise = puppeteer.launch({
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox'],
+      // Em produção (Alpine) aponta pro Chromium nativo do apk — o binário
+      // que o puppeteer baixaria sozinho é glibc e não roda no musl do
+      // Alpine. Sem a env var (dev local), cai no Chromium do próprio
+      // puppeteer normalmente.
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
     }).catch((err) => {
       browserPromise = null; // permite tentar de novo na próxima chamada, em vez de travar para sempre
       throw err;

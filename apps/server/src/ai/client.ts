@@ -124,16 +124,23 @@ async function requestCompletion(
   const startedAt = Date.now();
   metrics.increment('ai_requests_total', { model });
 
-  // Cada modelo pode ter seu próprio pin de provider: o texto (DeepSeek V4
-  // Flash) fica sempre no provider `deepseek` para aproveitar prompt caching;
-  // a visão (GPT-5.6 Luna) fica no `openai/flex`. O fallback textual
+  // Cada modelo pode ter sua própria cadeia de provider preferida: o texto
+  // (DeepSeek V4 Flash) tenta primeiro `deepseek` (prompt caching mais barato)
+  // e cai para `deepinfra` se o provider oficial não estiver disponível — a
+  // Data Policy da conta OpenRouter passou a bloquear `deepseek` (endpoint
+  // sediado na China, sem garantia de retenção/treinamento) e sem um segundo
+  // provider na lista a chamada falhava com 404 para 100% dos alunos. A visão
+  // (GPT-5.6 Luna) fica só no `openai/flex`. O fallback textual
   // (AI_FALLBACK_MODEL) não tem pin — deve poder rotear livremente.
-  const providerOnlyRaw =
+  const providerOrderRaw =
     model === config.AI_MODEL ? config.AI_MODEL_PROVIDER_ONLY
       : model === config.AI_PHOTO_MODEL ? config.AI_PHOTO_MODEL_PROVIDER_ONLY
         : '';
-  const providerOnly = providerOnlyRaw
-    ? providerOnlyRaw.split(',').map((s) => s.trim()).filter(Boolean)
+  // `order` (não `only`) preserva a preferência declarada: tenta o primeiro
+  // provider da lista, só passa para o próximo se o anterior não responder —
+  // exatamente o comportamento de fallback pedido, não um pool sem ordem.
+  const providerOrder = providerOrderRaw
+    ? providerOrderRaw.split(',').map((s) => s.trim()).filter(Boolean)
     : [];
 
   // fetchIpv4WithRetry já cuida de timeout por tentativa e retry com backoff
@@ -162,8 +169,8 @@ async function requestCompletion(
           temperature: opts.temperature ?? 0.4,
           max_tokens: opts.maxTokens ?? config.AI_MAX_TOKENS,
           ...(opts.jsonMode ? { response_format: { type: 'json_object' } } : {}),
-          ...(providerOnly.length > 0
-            ? { provider: { only: providerOnly, allow_fallbacks: config.AI_MODEL_ALLOW_FALLBACKS } }
+          ...(providerOrder.length > 0
+            ? { provider: { order: providerOrder, allow_fallbacks: config.AI_MODEL_ALLOW_FALLBACKS } }
             : {}),
         }),
       },

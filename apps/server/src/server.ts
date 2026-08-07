@@ -91,8 +91,12 @@ async function processInboundMessage(msg: InboundMessage): Promise<void> {
         const queued = await getMessageQueues().enqueueOutboundTelegramBatch(
           msg.externalId,
           replies,
-          // BullMQ proíbe ":" em jobId customizado — "-" no lugar.
-          { jobId: `reply-${msg.channel}-${msg.providerMessageId ?? randomUUID()}` },
+          // BullMQ proíbe ":" em jobId customizado — "-" no lugar. providerMessageId
+          // (message_id do Telegram) é sequencial POR CHAT, não global — sem
+          // externalId, o job de resposta ao aluno A e ao aluno B colidem assim que
+          // ambos enviarem sua N-ésima mensagem, e o segundo é descartado em
+          // silêncio (BullMQ ignora `add()` com um jobId que já existe).
+          { jobId: `reply-${msg.channel}-${msg.externalId}-${msg.providerMessageId ?? randomUUID()}` },
           msg.receivedAt.toISOString(),
         );
         if (queued.length !== replies.length || queued.some((result) => !result.queued)) {
@@ -149,9 +153,13 @@ async function dispatchInboundMessage(msg: InboundMessage): Promise<boolean> {
     void processInBackground(msg);
     return true;
   }
-  // BullMQ proíbe ":" em jobId customizado — "-" no lugar.
+  // BullMQ proíbe ":" em jobId customizado — "-" no lugar. providerMessageId
+  // (message_id do Telegram) é sequencial POR CHAT, não global — sem externalId
+  // no jobId, a mensagem #2 do aluno A e a #2 do aluno B colidiriam no mesmo
+  // job, e a segunda seria descartada em silêncio (BullMQ ignora `add()` com um
+  // jobId que já existe, sem erro nem retry).
   const result = await getMessageQueues().enqueueInbound(msg, {
-    jobId: `inbound-${msg.channel}-${msg.providerMessageId ?? `${msg.externalId}-${msg.receivedAt.getTime()}`}`,
+    jobId: `inbound-${msg.channel}-${msg.externalId}-${msg.providerMessageId ?? msg.receivedAt.getTime()}`,
   });
   return result.queued;
 }

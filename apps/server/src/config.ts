@@ -76,11 +76,13 @@ const schema = z.object({
   // gatilho, a foto de refeição continua sendo analisada, só que com este
   // modelo mais barato em vez do AI_PHOTO_MODEL de qualidade.
   AI_PHOTO_MODEL_ECONOMY: z.string().default("openai/gpt-4o-mini"),
-  // Roteamento de provider do modelo primário (texto), ex.: "deepseek". Vazio
+  // Cadeia de preferência de provider do modelo primário (texto), separada por
+  // vírgula e tentada em ordem — ex.: "deepseek,deepinfra" tenta deepseek
+  // primeiro, cai para deepinfra só se o primeiro não responder. Vazio
   // (default) mantém o roteamento balanceado do OpenRouter.
   AI_MODEL_PROVIDER_ONLY: z.string().default(""),
-  // Roteamento de provider do AI_PHOTO_MODEL, ex.: "openai/flex". Mesma
-  // semântica de AI_MODEL_PROVIDER_ONLY, mas para a chamada de visão.
+  // Cadeia de preferência de provider do AI_PHOTO_MODEL, ex.: "openai/flex".
+  // Mesma semântica de AI_MODEL_PROVIDER_ONLY, mas para a chamada de visão.
   AI_PHOTO_MODEL_PROVIDER_ONLY: z.string().default(""),
   // Quando *_PROVIDER_ONLY está definido, impede o OpenRouter de cair para
   // outros providers/endpoints do mesmo modelo. Vale para os dois acima.

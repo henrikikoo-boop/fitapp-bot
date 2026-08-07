@@ -26,6 +26,22 @@ const PHOTO_ASSESS_LABELS: Readonly<Record<string, string>> = {
   'lateral-direita': 'lateral direita',
 };
 
+/**
+ * Rótulo usado só na checagem de qualidade por foto — distinto de
+ * PHOTO_ASSESS_LABELS (que é o que o aluno vê). Esquerda vs. direita numa
+ * foto de perfil é ambíguo mesmo pra um humano (lado anatômico do aluno vs.
+ * lado de quem olha a foto), e generateBodyAssessment nunca usa qual dos dois
+ * lados é qual — só quer duas fotos de perfil, uma de cada. Pedir pro modelo
+ * de visão decidir "é a esquerda ou a direita" só cria chance de rejeitar uma
+ * foto lateral válida por ter "adivinhado" o lado errado.
+ */
+const PHOTO_QUALITY_CHECK_LABELS: Readonly<Record<string, string>> = {
+  frente: 'de frente',
+  costas: 'de costas',
+  'lateral-esquerda': 'lateral (de perfil, esquerdo ou direito)',
+  'lateral-direita': 'lateral (de perfil, esquerdo ou direito)',
+};
+
 /** Ordem obrigatória das 4 fotos da avaliação corporal. */
 const PHOTO_ASSESS_SEQUENCE: readonly string[] = ['frente', 'costas', 'lateral-esquerda', 'lateral-direita'];
 
@@ -116,7 +132,7 @@ export async function continuePhotoAssessment(
 
   const quality = await validateAssessmentPhoto({
     storagePath: path,
-    expectedLabel: PHOTO_ASSESS_LABELS[stepKey] ?? stepKey,
+    expectedLabel: PHOTO_QUALITY_CHECK_LABELS[stepKey] ?? stepKey,
     operationId: `${msg.channel}:${msg.externalId}:photo-quality:${stepKey}:${msg.providerMessageId ?? Date.now()}`,
   });
   if (!quality.accepted) {
