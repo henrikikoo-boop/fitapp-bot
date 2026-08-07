@@ -1,7 +1,7 @@
 # Plano de Ação — Melhorias de UX, tracking e relatório (pós-teste real)
 
 Status em 2026-08-07 (sessão de fechamento): **Etapas 1–11 em produção**
-(6 revertida — dado TBCA ruim removido, reimport pendente; 7 `/treinando`;
+(6 TBCA reimportado e corrigido — 105 alimentos, 0 suspeitos; 7 `/treinando`;
 8 `meal_logs` / `/refeicao`; redeploy + smoke parcial). Revisão de código
 completa das Etapas 6-8 feita na mesma data — 2 bugs reais corrigidos
 (`meal_logs` unique com NULL, `workout_sessions` corrida morta), ver seção
@@ -89,7 +89,7 @@ velocidade do bot, e a maioria dos itens baratos ataca exatamente latência perc
 | 3 | Relatório: investigar gráfico de peso, unificar em composição corporal, "massa livre de gordura" | 1 dia | — | ✅ implementada |
 | 4 | Sugestão cruzada entre avaliações (fotos ↔ medidas ↔ dobras) | 0,5 dia | — | ✅ implementada |
 | 5 | Catálogo de exercícios | 11-14 dias | — (já é o `PLANO_CATALOGO_EXERCICIOS.md`, aprovado) | ✅ Fases 1-4 + E2E + redeploy |
-| 6 | Importação TBCA (biblioteca de alimentos) | 2-3 dias | — (schema já existe, é só o import) | 🔴 revertida — 94% dos itens casados errado, dado apagado, reimport pendente |
+| 6 | Importação TBCA (biblioteca de alimentos) | 2-3 dias | — (schema já existe, é só o import) | ✅ reimportada — 105 itens, algoritmo de match corrigido |
 | 7 | Registro de treino por série (carga/rep) no bot | 4-5 dias | Etapa 5 (nomes de exercício reais) | ✅ redeployada |
 | 8 | Dieta por refeição (registro ligado ao plano) | 4-6 dias | Etapa 6 (macros corretos por item) recomendado, não bloqueante | ✅ redeployada |
 | — | UX menu/água/Coach (pós-teste) | ~1 dia | — | ✅ água Pronto · hub 4 cats · setMyCommands · Coach unificado |
@@ -454,25 +454,53 @@ namespace do aluno.
 
 ## Etapa 6 — Importação TBCA (biblioteca de alimentos)
 
-**Status: 🔴 revertida em produção (2026-08-07) — dado ruim removido, reimport
-pendente.** O seed de 53 itens tinha sido gerado e ficou 86 linhas em
-`food_composition_items` (source_code='tbca'), mas a revisão de código pós-Etapas
-6-8 encontrou que `pickBestResult()` (scraper `scripts/import-tbca-curated.mjs`)
-sistematicamente casava o alimento buscado com pratos *compostos* que só
-continham o ingrediente, em vez do alimento puro — **50 de 53 itens (94%)
-errados**, com exemplos graves ("azeite de oliva" → salada a 52 kcal/100g em vez
-de ~884 kcal reais; "maçã" → macadâmia crua). Confirmado que o scraper é
-genuíno (busca real no site do TBCA, não fabricado pela IA) — o problema é só a
-heurística de desambiguação. Como `ai/meal.ts` só usa esse dado como anotação
-informativa (`foodCompositionMatch`, não sobrescreve kcal/macros exibidos) e
-`generateDietPlan` nunca chegou a consumir a tabela, o impacto prático era baixo,
-mas os dados errados foram **apagados do banco** (`delete from
-food_composition_items where source_code = 'tbca'`) e `data/foods/tbca-core.json`
-removido — não faz sentido manter dado incorreto de nutrição em produção. Script
-`scripts/import-tbca-curated.mjs` continua no repo (não commitado) para reuso
-assim que `pickBestResult()` for corrigido (penalizar pratos compostos/preparados,
-priorizar match exato do nome do alimento puro) e a raspagem for refeita contra o
-site real.
+**Status: ✅ reimportada e corrigida em produção (2026-08-07).** O seed original
+(53 itens, 86 linhas em `food_composition_items`) tinha 94% dos itens casados com
+pratos *compostos* em vez do alimento puro (ver histórico abaixo) — foi apagado e
+o script reescrito do zero.
+
+**Causa raiz encontrada:** a busca do próprio site do TBCA faz *substring
+literal* contra o nome já formatado do item (com vírgulas). Uma query de duas
+palavras como "azeite de oliva" nunca batia com o item canônico
+`"Azeite, oliva, Brasil"` (a vírgula quebra a frase contígua), mas batia fácil
+com `"Salada, folhas, c/ azeite de oliva, c/ sal"` (frase contígua, sem vírgula
+no meio) — pratos compostos venciam por construção do próprio mecanismo de busca
+do TBCA, não por acaso do scraper.
+
+**Fix (`scripts/import-tbca-curated.mjs`, reescrito):**
+1. Query = só o substantivo-base (`"frango"`, não `"peito de frango grelhado"`)
+   **+** o filtro de categoria nativo do TBCA (`cmb_tipo_alimento`): 65 = in
+   natura, 66 = ingrediente processado, 67 = pronto para consumo, 70 = preparo
+   simples. Pratos compostos vivem em outras categorias (68 preparação, 83
+   refeições completas, fast food) e somem quase por completo do pool já nessa
+   filtragem — confirmado testando ~50 buscas ao vivo contra o site antes de
+   reescrever o script.
+2. Dentro do pool filtrado: exige que a palavra-base apareça como **palavra
+   inteira** (não substring solta — era isso que fazia "maçã" bater em
+   "macadâmia") em algum lugar do nome, e que a cabeça do nome não seja uma
+   palavra de prato composto (blocklist: salada, sanduíche, sopa, lasanha etc.).
+3. Checagem de plausibilidade: cada item resolvido tem uma faixa de kcal/100g
+   esperada curada manualmente; fora da faixa vira "suspeito" e não entra no
+   seed sem revisão (pegou, por exemplo, um "Feijão, preto, drenado" do próprio
+   TBCA com 13% de umidade — perfil de grão cru, não cozido — erro de cadastro
+   do TBCA, não do scraper).
+
+**Resultado:** 105 alimentos curados (cobrindo cereais, leguminosas, carnes,
+peixes, ovos, laticínios, óleos/gorduras, oleaginosas, frutas, vegetais,
+tubérculos, açúcares/doces e condimentos comuns na dieta BR), **105/105
+resolvidos, zero suspeitos** na rodada final — confirmado manualmente que os
+casos catastróficos do seed anterior agora batem certo (azeite de oliva → 900
+kcal, manteiga → 776 kcal, maçã → não mais macadâmia, leite integral → 62 kcal,
+frango peito grelhado → 150 kcal). `ai/meal.ts` usa esse dado só como anotação
+informativa (`foodCompositionMatch`, não sobrescreve kcal/macros exibidos);
+`generateDietPlan` ainda não consome a tabela (mesmo estado de antes, não é
+regressão desta correção).
+
+**Reuso futuro:** para adicionar mais alimentos, só acrescentar entradas no
+array `FOODS` do script e rodar `node scripts/import-tbca-curated.mjs` de novo —
+o upsert é por `(source_code, external_code)`, então itens já importados só são
+atualizados, nunca duplicados; não precisa remover os antigos da lista nem
+rodar em modo especial.
 
 **Estado anterior (histórico):** `food_composition_sources` já tinha `tbca`;
 itens vazios até o import.
