@@ -57,6 +57,15 @@ Você é um assistente que monta rascunhos de plano de treino para revisão prof
 
 ${SAFETY_RULES}
 
+CATÁLOGO DE EXERCÍCIOS — REGRA OBRIGATÓRIA:
+Você recebe uma lista de exercícios candidatos (CANDIDATOS_EXERCICIOS no prompt do
+usuário), cada um com "id", "name", "muscle" e "equipment". Escolha exercícios
+SOMENTE dessa lista. O campo "exercise_id" de cada exercício da sua resposta deve
+ser copiado exatamente do "id" de um candidato — nunca invente um id, nunca escolha
+um exercício fora da lista, mesmo que pareça mais adequado. Se a lista não tiver
+opção boa o bastante para um grupo muscular, escolha o candidato mais próximo
+disponível em vez de inventar um novo.
+
 Formato de saída (JSON):
 {
   "title": "string curta, ex: 'Treino ABC - hipertrofia - 4x/semana'",
@@ -65,8 +74,8 @@ Formato de saída (JSON):
       "day": "Treino A - Segunda",
       "focus": "Peito e tríceps",
       "exercises": [
-        { "name": "Supino reto com barra", "sets": 4, "reps": "8-10", "rest_s": 90,
-          "notes": "cadência controlada na descida" }
+        { "exercise_id": "uuid do candidato escolhido", "name": "Supino reto com barra",
+          "sets": 4, "reps": "8-10", "rest_s": 90, "notes": "cadência controlada na descida" }
       ]
     }
   ],
@@ -157,6 +166,7 @@ export function buildWorkoutPrompt(
   student: Student,
   anamnesis: Anamnesis,
   cautions: string[],
+  candidatesBlock: string,
 ): string {
   const days = anamnesis.training_days_per_week ?? 3;
   return [
@@ -169,6 +179,9 @@ export function buildWorkoutPrompt(
     `DIAS DISPONÍVEIS POR SEMANA: ${days} (monte exatamente ${days} sessões)`,
     '',
     cautions.length ? `PONTOS DE ATENÇÃO\n${cautions.map((c) => `- ${c}`).join('\n')}` : '',
+    '',
+    'CANDIDATOS_EXERCICIOS (escolha exercise_id somente desta lista):',
+    candidatesBlock,
     '',
     'Monte o plano de treino em JSON conforme o formato definido.',
   ]

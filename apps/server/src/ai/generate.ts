@@ -20,6 +20,7 @@ import {
   DIET_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT, WORKOUT_SYSTEM_PROMPT,
   buildDietPrompt, buildSummaryPrompt, buildWorkoutPrompt, type SummaryFacts,
 } from './prompts.js';
+import { catalogIsEmpty, getExercisesByIds, listExerciseCandidates, type Exercise } from '../repos/exercises.js';
 
 /**
  * Geração assistida por IA.
@@ -165,6 +166,13 @@ const basePrompt = buildDietPrompt(student, am, targets, verdict.cautions);
   return { plan, generationId, warnings };
 }
 
+/** `id | Nome (músculo, equipamento)` por linha — compacto o bastante pra caber no prompt sem estourar contexto. */
+function formatExerciseCandidates(candidates: readonly Exercise[]): string {
+  return candidates
+    .map((ex) => `${ex.id} | ${ex.name} (${ex.primaryMuscle ?? '—'}${ex.equipment.length ? ', ' + ex.equipment.join('/') : ''})`)
+    .join('\n');
+}
+
 export async function generateWorkoutPlan(
   student: Student,
   anamnesis: Anamnesis | null,
@@ -173,7 +181,17 @@ export async function generateWorkoutPlan(
   const verdict = await preflight(student, anamnesis);
   const am = anamnesis!;
 
-const baseWorkoutPrompt = buildWorkoutPrompt(student, am, verdict.cautions);
+  // Etapa 5, Fase 4: geração ancorada no catálogo — sem exercício nenhum
+  // cadastrado, a IA não tem candidato pra escolher e inventaria exercício
+  // livre, exatamente o que essa fase existe pra evitar. Bloqueia cedo com
+  // mensagem clara em vez de deixar a IA inventar silenciosamente.
+  if (await catalogIsEmpty()) {
+    throw new DomainError('O catálogo de exercícios ainda não está pronto — geração de treino temporariamente indisponível.');
+  }
+  const candidates = await listExerciseCandidates({ limit: 200 });
+  const candidatesById = new Map(candidates.map((ex) => [ex.id, ex]));
+
+  const baseWorkoutPrompt = buildWorkoutPrompt(student, am, verdict.cautions, formatExerciseCandidates(candidates));
   const userPrompt = opts.adaptationContext
     ? `${baseWorkoutPrompt}\n\nCONTEXTO DE AJUSTE (Coach IA):\n${opts.adaptationContext}`
     : baseWorkoutPrompt;
@@ -195,7 +213,33 @@ const baseWorkoutPrompt = buildWorkoutPrompt(student, am, verdict.cautions);
     if (error instanceof z.ZodError) throw new AiUnavailableError('A IA devolveu um treino fora do contrato.', false);
     throw error;
   }
+
+  // Todo exercise_id precisa vir da lista de candidatos — a IA foi
+  // instruída a nunca inventar um, mas a validação é o que garante isso de
+  // verdade. Falha aqui é rara e sempre retryable (o aluno tenta de novo).
+  for (const session of parsed.sessions) {
+    for (const exercise of session.exercises) {
+      if (!candidatesById.has(exercise.exercise_id)) {
+        throw new AiUnavailableError('A IA escolheu um exercício fora do catálogo. Tenta gerar de novo.', true);
+      }
+    }
+  }
+
   const content = sanitizeWorkoutOutput(parsed);
+  // Enriquece com dado do catálogo (nome oficial, equipamento, instrução,
+  // vídeo) — sobrescreve o `name` que a IA ecoou, pra nunca divergir do
+  // catálogo real mesmo se o modelo escrever o nome um pouco diferente.
+  for (const session of content.sessions) {
+    for (const exercise of session.exercises as Array<Record<string, unknown>>) {
+      const catalogExercise = candidatesById.get(exercise.exercise_id as string);
+      if (!catalogExercise) continue;
+      exercise.name = catalogExercise.name;
+      exercise.equipment = catalogExercise.equipment;
+      exercise.instructions = catalogExercise.instructions;
+      if (catalogExercise.videoUrl) exercise.video_url = catalogExercise.videoUrl;
+    }
+  }
+
   const warnings = validateGeneratedWorkout({ content }, am.training_days_per_week ?? 3, am.injuries);
 
   const generationId = await logGeneration({

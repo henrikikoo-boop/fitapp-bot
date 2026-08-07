@@ -14,12 +14,15 @@ import {
   privacyConsentRequestSchema,
   syncPushRequestSchema,
   idempotencyKeySchema,
+  exerciseSearchParamsSchema,
+  exerciseListResponseSchema,
 } from '@fitapp/contracts';
 import { requireAuthenticated, requireStudent, type AuthenticatedRequest } from './auth.js';
 import { registerDeviceRoutes, revokeStudentDevices } from '../notifications/devices.js';
 import { db, unwrap, unwrapMaybe, type Plan, type Student } from '../lib/db.js';
 import { getActivePlan } from '../repos/plans.js';
 import { listCheckins, listMeasurements, todayInTimezone } from '../repos/tracking.js';
+import { lookupExercises, listExerciseCandidates } from '../repos/exercises.js';
 import { ANAMNESIS_STEPS, nextStep, splitAnswers, type AnswerValue } from '../flows/anamnesis.js';
 import { payloadHash } from '../repos/phase4.js';
 import {
@@ -92,7 +95,17 @@ async function loadLatestAnamnesis(studentId: string): Promise<Record<string, un
 }
 
 function planSession(plan: Plan, date: string) {
-  const content = plan.content as { sessions?: Array<{ day?: string; focus?: string; exercises?: Array<{ name?: string; sets?: number; reps?: string; rest_s?: number; notes?: string }> }> };
+  const content = plan.content as {
+    sessions?: Array<{
+      day?: string; focus?: string;
+      exercises?: Array<{
+        name?: string; sets?: number; reps?: string; rest_s?: number; notes?: string;
+        // Presentes só em planos gerados depois da Etapa 5/Fase 4 — templates
+        // e planos antigos não têm, por isso tudo aqui é opcional.
+        exercise_id?: string; equipment?: string[]; instructions?: string; video_url?: string;
+      }>;
+    }>;
+  };
   const sessions = Array.isArray(content.sessions) ? content.sessions : [];
   if (!sessions.length) return null;
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
@@ -108,6 +121,10 @@ function planSession(plan: Plan, date: string) {
       reps: exercise.reps ?? 'conforme orientação',
       rest_s: exercise.rest_s ?? null,
       notes: exercise.notes ?? null,
+      ...(exercise.exercise_id ? { exerciseId: exercise.exercise_id } : {}),
+      ...(exercise.equipment ? { equipment: exercise.equipment } : {}),
+      ...(exercise.instructions ? { instructions: exercise.instructions } : {}),
+      ...(exercise.video_url ? { videoUrl: exercise.video_url } : {}),
     })),
   };
 }
@@ -234,6 +251,33 @@ export function registerStudentAppRoutes(app: FastifyInstance): void {
           student: { id: student.id, full_name: student.full_name, status: student.status },
           workout: plan && session ? { plan: { id: plan.id, title: plan.title, version: plan.version }, session, active_session: activeSession } : null,
         };
+      } catch (error) { return sendStudentError(reply, error); }
+    });
+
+    // Etapa 5 (PLANO_MELHORIAS_UX_TRACKING.md): catálogo de exercícios —
+    // busca por nome (`q`) ou navegação por músculo/equipamento. Sem `q`,
+    // devolve os candidatos do músculo/equipamento pedido (útil pra montar
+    // um treino manual); com `q`, busca por nome/alias.
+    api.get('/exercises', async (request: AuthenticatedRequest, reply) => {
+      try {
+        const params = exerciseSearchParamsSchema.parse(request.query);
+        const exercises = params.q
+          ? await lookupExercises(params.q, 20)
+          : await listExerciseCandidates({
+              muscleGroups: params.muscle ? [params.muscle] : undefined,
+              equipment: params.equipment ? [params.equipment] : undefined,
+              limit: 40,
+            });
+        return exerciseListResponseSchema.parse({
+          exercises: exercises.map((e) => ({
+            id: e.id, sourceCode: e.sourceCode, externalCode: e.externalCode, name: e.name,
+            aliases: e.aliases, movementPattern: e.movementPattern, primaryMuscle: e.primaryMuscle,
+            secondaryMuscles: e.secondaryMuscles, equipment: e.equipment, difficulty: e.difficulty,
+            unilateral: e.unilateral, compound: e.compound, contraindicationTags: e.contraindicationTags,
+            techniqueRequirements: e.techniqueRequirements, instructions: e.instructions,
+            alternatives: e.alternatives, imageUrl: e.imageUrl, videoUrl: e.videoUrl,
+          })),
+        });
       } catch (error) { return sendStudentError(reply, error); }
     });
 

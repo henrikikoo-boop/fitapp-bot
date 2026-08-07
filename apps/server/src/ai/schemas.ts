@@ -42,6 +42,12 @@ export function sanitizeWorkoutOutput(output: AiWorkoutOutput) {
       day: session.day,
       focus: session.focus,
       exercises: session.exercises.map((exercise) => ({
+        // exercise_id sobrevive ao sanitize (Etapa 5, Fase 4) — é o que
+        // permite o registro de treino por série (Etapa 7) e o app do aluno
+        // referenciarem o exercício real do catálogo, não só o nome em
+        // texto. generate.ts revalida e enriquece contra o catálogo logo
+        // depois — aqui só preserva o que a IA devolveu no formato esperado.
+        exercise_id: exercise.exercise_id,
         name: exercise.name,
         sets: exercise.sets,
         reps: exercise.reps,

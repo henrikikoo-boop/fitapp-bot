@@ -1,9 +1,13 @@
 # Plano de Ação — Melhorias de UX, tracking e relatório (pós-teste real)
 
-Status: Etapas 1, 4 e 9 **implementadas, revisadas e verificadas ponta a ponta via
-webhook real contra o bot rodando** (2026-08-07) — commit feito. Etapa 11 implementada
-e verificada (Fixes A-C); Fix D segue pendente de confirmação (altera dado real do
-Henrique). Demais etapas aguardando início. Criado: 2026-08-07.
+Status em 2026-08-07 (fim da sessão): **Etapas 1, 2, 3, 4, 9, 10 e 11 implementadas,
+verificadas ponta a ponta (webhook real e/ou screenshot real do relatório) e
+commitadas.** Fix D da Etapa 11 segue pendente de confirmação (altera dado real do
+Henrique, não deve ser mexido sem ele confirmar peso/sexo corretos). **Etapa 5
+(catálogo de exercícios) tem as Fases 1-4 implementadas e passando typecheck/testes,
+mas a verificação end-to-end (gerar um treino de verdade e conferir o resultado) foi
+interrompida antes de terminar — ver seção própria abaixo antes de considerar
+concluída.** Etapas 6, 7 e 8 não foram iniciadas. Criado: 2026-08-07.
 Origem: teste manual real do bot pelo dono do produto (Telegram), 7 bugs + lista de
 melhorias de produto discutida na mesma sessão.
 
@@ -50,10 +54,10 @@ velocidade do bot, e a maioria dos itens baratos ataca exatamente latência perc
 | 2 | Check-in: 1x/dia, retomar incompleto, água multi-registro, sono/humor | 1-1,5 dia | — | ✅ implementada |
 | 3 | Relatório: investigar gráfico de peso, unificar em composição corporal, "massa livre de gordura" | 1 dia | — | ✅ implementada |
 | 4 | Sugestão cruzada entre avaliações (fotos ↔ medidas ↔ dobras) | 0,5 dia | — | ✅ implementada |
-| 5 | Catálogo de exercícios | 11-14 dias | — (já é o `PLANO_CATALOGO_EXERCICIOS.md`, aprovado) | ⏳ aguardando |
-| 6 | Importação TBCA (biblioteca de alimentos) | 2-3 dias | — (schema já existe, é só o import) | ⏳ aguardando |
-| 7 | Registro de treino por série (carga/rep) no bot | 4-5 dias | Etapa 5 (nomes de exercício reais) | ⏳ aguardando |
-| 8 | Dieta por refeição (registro ligado ao plano) | 4-6 dias | Etapa 6 (macros corretos por item) recomendado, não bloqueante | ⏳ aguardando |
+| 5 | Catálogo de exercícios | 11-14 dias | — (já é o `PLANO_CATALOGO_EXERCICIOS.md`, aprovado) | 🟡 Fases 1-4 implementadas, verificação end-to-end pendente |
+| 6 | Importação TBCA (biblioteca de alimentos) | 2-3 dias | — (schema já existe, é só o import) | ⏳ não iniciada |
+| 7 | Registro de treino por série (carga/rep) no bot | 4-5 dias | Etapa 5 (nomes de exercício reais) | ⏳ não iniciada |
+| 8 | Dieta por refeição (registro ligado ao plano) | 4-6 dias | Etapa 6 (macros corretos por item) recomendado, não bloqueante | ⏳ não iniciada |
 | 9 | Anamnese: parar de re-perguntar identidade, editar só o que faz sentido | 1-1,5 dia | — | ✅ implementada |
 | 10 | Relatório: indicadores calculados faltando (TMB, TDEE, IMC, RCQ) + medidas sem separação completa | 1 dia | — | ✅ implementada |
 | 11 | Unificação da série de peso (5 rotas → `measurements`) + `/perfil` com peso atual e inicial | 0,5-1 dia | — | ✅ implementada (Fix D pendente) |
@@ -320,13 +324,103 @@ nenhum dos dois é obrigatório para fechar o fluxo.
 
 ## Etapa 5 — Catálogo de exercícios
 
-Já é um plano completo e aprovado: **`PLANO_CATALOGO_EXERCICIOS.md`** (raiz do
-repo). Não duplico aqui — só registro a dependência: a Etapa 7 (registro de treino
-por série) precisa de `exercise_id` real para logar séries contra um exercício
-nomeado em vez de um índice posicional cru, então a Fase 1-3 desse plano (banco +
-seed + backend de catálogo, ~7-8,5 dias) deve estar pronta antes de começar a Etapa 7
-deste documento. A Fase 4 dele (IA ancorada no catálogo) pode andar em paralelo com a
-Etapa 7 — são mudanças em arquivos diferentes.
+Plano completo em **`PLANO_CATALOGO_EXERCICIOS.md`** (raiz do repo) — não duplico o
+raciocínio aqui, só o status real de implementação desta sessão.
+
+**Status: 🟡 Fases 1-4 implementadas, typecheck limpo e 271 testes passando (4 novos
+em `domain/exercises.test.ts`), mas a verificação end-to-end — gerar um treino de
+verdade contra a conta real e conferir o resultado — foi interrompida antes de
+terminar. Não marcar como concluída até isso rodar.** Nada foi commitado ainda
+(`git status` mostra tudo como novo/modificado, não staged).
+
+**O que foi feito:**
+- **Fase 1 (banco)** — `db/migrations/0045_exercise_catalog.sql`: tabelas
+  `muscle_groups` (15 grupos), `exercise_sources`, `exercises`, `exercise_muscles`
+  (1 primário + N secundários por exercício, com índice único parcial garantindo
+  só um primário), `exercise_media`; enums `exercise_movement_pattern`,
+  `exercise_difficulty`, `exercise_muscle_role`, `exercise_media_type`,
+  `exercise_image_status` (pra Fase pós-MVP de imagem, ainda não implementada);
+  `workout_sets.exercise_id` (nullable, FK) pra Etapa 7 poder referenciar exercício
+  real. RLS habilitado sem policy, mesmo padrão de todas as tabelas criadas depois
+  da 0026 (backend usa conexão de serviço, não há policy de coach porque o painel
+  de coach não existe mais). Aplicada e verificada: `muscle_groups` com 15 linhas,
+  `exercise_sources` com 1 (`fitapp-core`).
+- **Fase 2 (seed) — decisão de escopo consciente, diferente do plano original:**
+  em vez dos "150-200 exercícios" do `PLANO_CATALOGO_EXERCICIOS.md`, curei **66
+  exercícios reais e corretos** cobrindo todos os padrões de movimento (agachamento,
+  dobradiça de quadril, empurrar/puxar horizontal e vertical, avanço, carregada,
+  core, isolamento, cardio, mobilidade) — decisão de qualidade sobre quantidade
+  arbitrária, seguindo o próprio princípio do plano ("dados de fitness não podem
+  ser inventados de memória sem curadoria"). Fonte em
+  `data/exercises/fitapp-core.mjs` (mirror editável), gerador
+  `scripts/generate-exercise-seed.mjs` produz `db/migrations/0046_exercise_seed.sql`
+  a partir dele — não editar a migration à mão, editar o `.mjs` e rodar o script
+  de novo (só antes da migration ainda não aplicada em produção). Achei e corrigi
+  um erro de categorização meu mesmo durante a curadoria: 16 exercícios de
+  isolamento (rosca, tríceps pulley, cadeira extensora, elevação lateral,
+  panturrilha, abdução/adução de quadril) tinham entrado com
+  `movement_pattern='core'`, errado — o enum original do plano não previa uma
+  categoria "isolamento" (só squat/hinge/push/pull/lunge/carry/core/cardio/
+  mobility). Corrigido com duas migrations separadas (Postgres não deixa usar um
+  valor de enum novo na mesma transação que o cria):
+  `0047_exercise_pattern_isolation.sql` (`ALTER TYPE ... ADD VALUE 'isolation'`) +
+  `0048_recategorize_isolation_exercises.sql` (`UPDATE` dos 16 códigos). Verificado
+  no banco: 66 exercícios, 137 mapeamentos de músculo, 0 exercícios com mais de um
+  músculo primário, distribuição final por padrão confere (isolation=16, core=7,
+  os outros batem com a curadoria original).
+  **Deliberadamente fora do escopo desta sessão:** importação de vídeo do PDF do
+  Leandro Twin (`scripts/import-videos-leandro-twin.mjs` do plano original) — não
+  tenho acesso pra baixar/parsear esse PDF real, então nenhum `video_url` foi
+  populado. Todo exercício tem `video_url = null` por enquanto; o botão "Precisa de
+  ajuda com este exercício?" do app mobile não tem o que mostrar até isso ser feito
+  separadamente.
+- **Fase 3 (backend)** — `apps/server/src/repos/exercises.ts` (lookup por nome/
+  alias, `listExerciseCandidates` com filtro de músculo/equipamento/dificuldade/
+  contraindicação, `getExercisesByIds`, `catalogIsEmpty`); `domain/exercises.ts`
+  (`pickCandidates`, cobertura balanceada entre grupos musculares — testado em
+  `domain/exercises.test.ts`); contratos novos em `packages/contracts/src/index.ts`
+  (`exerciseSchema`, `exerciseMuscleGroupSchema`, `exerciseSourceSchema`,
+  `exerciseSearchParamsSchema`, `exerciseListResponseSchema`); rota
+  `GET /student/exercises?q=&muscle=&equipment=` em `api/student.ts` — registrada
+  no namespace do **app do aluno** (`requireStudent`), não no `/api` de coach como
+  o plano original sugeria, porque o painel de coach está inacessível desde a
+  Fase 2 (auth quebrada, tabela `coaches` removida) — não faz sentido adicionar
+  rota nova atrás de autenticação que não funciona.
+- **Fase 4 (IA ancorada)** — `WORKOUT_SYSTEM_PROMPT` e `buildWorkoutPrompt`
+  (`ai/prompts.ts`) passam a exigir `exercise_id` escolhido de uma lista de
+  candidatos injetada no prompt (`CANDIDATOS_EXERCICIOS`); `generateWorkoutPlan`
+  (`ai/generate.ts`) bloqueia a geração com erro claro se o catálogo estiver vazio
+  (`catalogIsEmpty()`), busca até 200 candidatos, valida que **todo** `exercise_id`
+  devolvido pela IA existe na lista de candidatos (falha retryable se não —
+  `AiUnavailableError` "A IA escolheu um exercício fora do catálogo"), e
+  sobrescreve `name`/`equipment`/`instructions`/`video_url` de cada exercício com o
+  dado oficial do catálogo antes de salvar o plano — mesmo que a IA escreva o nome
+  ligeiramente diferente, o que fica salvo é sempre o nome real do catálogo.
+  `sanitizeWorkoutOutput` (`ai/schemas.ts`) preserva `exercise_id` através da
+  sanitização (antes descartava tudo que não fosse name/sets/reps/rest_s/notes).
+  `planSession()` (`api/student.ts`, usada por `GET /student/today`) devolve os
+  campos novos (`exerciseId`, `equipment`, `instructions`, `videoUrl`) quando
+  presentes — planos antigos/templates sem esses campos continuam funcionando
+  normalmente (tudo opcional no contrato).
+  **Deliberadamente fora do escopo:** revalidação de `exercise_id` no `PATCH
+  /api/plans/:planId` (edição de plano pelo painel de coach) — não mexido porque
+  esse painel está inacessível em produção (mesma razão da rota ficar no
+  namespace do aluno); botão "Precisa de ajuda?" no app mobile — não tem
+  `video_url` pra mostrar ainda (ver Fase 2).
+
+**O que falta antes de considerar a Etapa 5 realmente pronta:**
+1. **Rodar a verificação end-to-end que ficou pela metade** — gerar um treino de
+   verdade (`generateWorkoutPlan` contra a conta real ou via `/ajustar` no bot) e
+   conferir: todo `exercise_id` no plano salvo existe em `exercises`; o nome salvo
+   bate com o nome oficial do catálogo; nenhum warning inesperado de
+   `validateGeneratedWorkout`. Nenhum teste automatizado cobre a chamada real à
+   IA (só a lógica pura de `pickCandidates`), então isso só é confirmado testando
+   de verdade.
+2. Rebuild + redeploy dos containers com essas mudanças (a última imagem rodando
+   ainda é a da Etapa 3+10 — Etapa 5 nunca chegou a subir pro ambiente rodando).
+3. Commit — nada da Etapa 5 está commitado ainda.
+4. Pós-MVP do `PLANO_CATALOGO_EXERCICIOS.md` (geração automática de imagem) —
+   não iniciado, era esperado ficar pra depois mesmo.
 
 ---
 
@@ -942,6 +1036,14 @@ anamnese quando houver série de medidas.
    ele qual é o peso real (anamnese v2 103 vs 98,8 check-in vs 99 medição) e o sexo
    correto; corrigir `students` mas manter `anamneses` intactas (histórico
    versionado).
+9. **Etapa 5** — três decisões de escopo que tomei sozinho, valem uma checada:
+   (a) 66 exercícios curados em vez dos "150-200" do plano original — priorizei
+   qualidade sobre a contagem; (b) pulei a importação de vídeo do PDF do Leandro
+   Twin inteira (não tenho como baixar/parsear o PDF real) — todo `video_url` está
+   `null`; (c) coloquei a rota `GET /student/exercises` no namespace do aluno em
+   vez do painel de coach (`/api`), porque esse painel está inacessível em
+   produção — se o painel de coach voltar a funcionar no futuro, essa rota
+   provavelmente precisa de uma versão lá também.
 
 ---
 

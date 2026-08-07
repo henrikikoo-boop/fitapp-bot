@@ -400,6 +400,11 @@ export const aiDietOutputSchema = z.object({
 export type AiDietOutput = z.infer<typeof aiDietOutputSchema>;
 
 export const aiWorkoutExerciseSchema = z.object({
+  // Etapa 5 (PLANO_CATALOGO_EXERCICIOS.md, Fase 4): a IA escolhe pelo
+  // exercise_id de um candidato do catálogo em vez de inventar `name` livre
+  // — `name` continua vindo da IA como legenda de exibição imediata, mas o
+  // sanitize (ai/schemas.ts) sobrescreve com o nome oficial do catálogo.
+  exercise_id: z.string().uuid(),
   name: z.string().trim().min(1).max(200),
   sets: z.number().int().positive().max(20),
   reps: z.string().trim().min(1).max(40),
@@ -528,6 +533,14 @@ export const workoutExerciseSchema = z.object({
   reps: z.string().min(1).max(40),
   rest_s: z.number().int().nonnegative().max(3600).nullable(),
   notes: z.string().max(2000).nullable(),
+  // Etapa 5/7: presente quando o exercício veio do catálogo (planos gerados
+  // pela IA depois da Fase 4) — templates/planos antigos continuam válidos
+  // sem esses campos, por isso tudo aqui é opcional.
+  exerciseId: idSchema.optional(),
+  equipment: z.array(z.string()).optional(),
+  instructions: z.string().optional(),
+  videoUrl: z.string().optional(),
+  videoAttribution: z.string().optional(),
 });
 export type WorkoutExercise = z.infer<typeof workoutExerciseSchema>;
 
@@ -888,3 +901,64 @@ export const coachNotificationPreferencesPatchSchema = coachNotificationPreferen
   .omit({ content_policy: true })
   .partial();
 export type CoachNotificationPreferencesPatch = z.infer<typeof coachNotificationPreferencesPatchSchema>;
+
+// --- Catálogo de exercícios (Etapa 5, PLANO_CATALOGO_EXERCICIOS.md) --------
+
+export const exerciseMovementPatternSchema = z.enum([
+  'squat', 'hinge', 'horizontal_push', 'vertical_push', 'horizontal_pull',
+  'vertical_pull', 'lunge', 'carry', 'core', 'isolation', 'cardio', 'mobility',
+]);
+export type ExerciseMovementPattern = z.infer<typeof exerciseMovementPatternSchema>;
+
+export const exerciseDifficultySchema = z.enum(['beginner', 'intermediate', 'advanced']);
+export type ExerciseDifficulty = z.infer<typeof exerciseDifficultySchema>;
+
+export const exerciseSchema = z.object({
+  id: idSchema,
+  sourceCode: z.string(),
+  externalCode: z.string(),
+  name: z.string(),
+  aliases: z.array(z.string()),
+  movementPattern: exerciseMovementPatternSchema,
+  primaryMuscle: z.string().nullable(),
+  secondaryMuscles: z.array(z.string()),
+  equipment: z.array(z.string()),
+  difficulty: exerciseDifficultySchema,
+  unilateral: z.boolean(),
+  compound: z.boolean(),
+  contraindicationTags: z.array(z.string()),
+  techniqueRequirements: z.array(z.string()),
+  instructions: z.string(),
+  alternatives: z.array(z.string()),
+  imageUrl: z.string().nullable(),
+  videoUrl: z.string().nullable(),
+});
+export type ExerciseContract = z.infer<typeof exerciseSchema>;
+
+export const exerciseMuscleGroupSchema = z.object({
+  code: z.string(),
+  name: z.string(),
+  region: z.string(),
+});
+export type ExerciseMuscleGroup = z.infer<typeof exerciseMuscleGroupSchema>;
+
+export const exerciseSourceSchema = z.object({
+  code: z.string(),
+  name: z.string(),
+  license: z.string(),
+  url: z.string().nullable(),
+  version: z.string().nullable(),
+});
+export type ExerciseSource = z.infer<typeof exerciseSourceSchema>;
+
+export const exerciseSearchParamsSchema = z.object({
+  q: z.string().trim().min(1).max(120).optional(),
+  muscle: z.string().trim().min(1).max(40).optional(),
+  equipment: z.string().trim().min(1).max(40).optional(),
+});
+export type ExerciseSearchParams = z.infer<typeof exerciseSearchParamsSchema>;
+
+export const exerciseListResponseSchema = z.object({
+  exercises: z.array(exerciseSchema),
+});
+export type ExerciseListResponse = z.infer<typeof exerciseListResponseSchema>;
