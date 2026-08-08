@@ -23,6 +23,18 @@ em `docs/operacional/EXECUCAO_BOT_2026-08/` (um arquivo por área).
 - Cada `GATE` é um ponto de parada obrigatório: typecheck + testes verdes +
   commit antes de liberar a próxima onda.
 
+## Fluxo de versão (a partir de 08/08/2026)
+
+- **Toda entrega vai por PR** — sem commits diretos na `main`. A `main` local
+  é espelho do remoto e só avança por merge de PR aprovado.
+- Fluxo por área/etapa: branch `feat/<area>-<objeto>` a partir da `main`
+  atual → typecheck + testes + build verdes → push → PR contra `main` →
+  merge por squash (1 commit por etapa).
+- Gate verde é **condição para abrir PR**, não só para commitar.
+- PRs grandes são divididos por onda (ex.: Área 0 já entregue na PR #1).
+
+---
+
 ## Verificação padrão (toda etapa, sem exceção)
 
 ```bash
