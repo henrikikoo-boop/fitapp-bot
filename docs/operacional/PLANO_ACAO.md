@@ -182,14 +182,20 @@ Prioridade por impacto:
 
 Fonte: `status.md` (04/08, arquivado) + fases acima. Tudo que resta para operar comercialmente:
 
+> **⚠️ Desde 07/08/2026 há um plano transversal para o bot:**
+> [`PLANO_ACAO_BOT_2026-08.md`](PLANO_ACAO_BOT_2026-08.md) — remove o
+> modelo aluno × coach (`/convite`), cria `/codigo` (promo/influencers),
+> streaming do Coach IA, feedback pós-envio, PDFs de plano, inline queries
+> e o checklist de velocidade de resposta.
+
 | # | Pendência | Onde |
 |---|---|---|
-| P1 | **Catálogo único**: bot `/planos` usa `products`; painel usa `billing_plans` — escolher um (recommendado `billing_plans`) e migrar `billing/plans.ts` | Fase 2.8 |
+| P1 | **Catálogo único**: bot `/planos` usa `products`; painel usa `billing_plans` — escolher um (recommendado `billing_plans`) e migrar `billing/plans.ts` | Fase 2.8 / PLANO_ACAO_BOT_2026-08 Fase 9 |
 | P2 | **Rotação de credenciais** trocadas em texto aberto (token Telegram, Stripe, OpenRouter, service role) + MFA | Fase 6.1 / `docs/SEGURANCA.md` |
 | P3 | **Branding**: `Cadia` → `Ascenda` no bot (`router.ts`, `scheduler.ts`) e produto Stripe | Fase 5.5 |
 | P4 | **Picker de foto de progresso** no app aluno (backend pronto, sem upload no app) | Plano mobile |
 | P5 | **Push** desligado (`PUSH_ENABLED=false`) — decisão consciente até publicar apps | docs/operacional |
-| P6 | **Invites** com resgate em fila/confirmação explícita (hoje resgata na primeira mensagem) | router |
+| P6 | **`/codigo`** (códigos promocionais, trial, influencers) — substitui o antigo sistema de convites, modelo aluno×professor encerrado | PLANO_ACAO_BOT_2026-08 Fase B |
 | P7 | **Anamnese do app** sem condicionais (pergunta gestação a qualquer sexo) + hardcode `professional_top` no trial | Fase 5.4/5.3 |
 | P8 | **Testes dos apps** via Expo Go (precisa de `scripts/create-student.mjs`) | Fase 4 |
 | P9 | **Calibrar cotas/custos IA** com dados reais do beta | `PLANO_SPRINTS.md` (Sprint 7) |

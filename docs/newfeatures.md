@@ -23,6 +23,12 @@ para suportá-las e a **stack de IA** recomendada.
 > As seções abaixo descrevem o desenho completo; o que já existe está marcado.
 > Ainda **em backlog**: 3 (PDFs com visual de treino/dieta), 5 (plano
 > adaptativo) e 7 (gamificação/liga).
+>
+> **Atualizado em 07/08/2026 — ajustes futuros planejados**: `/codigo`
+> (códigos promocionais, trial e influencers — ver §"Códigos promocionais"),
+> streaming do Coach IA, feedback pós-envio, PDFs de treino/dieta com travas
+> de retenção, anamnese com "agora não" e inline queries do Telegram. Plano
+> completo: [`docs/operacional/PLANO_ACAO_BOT_2026-08.md`](docs/operacional/PLANO_ACAO_BOT_2026-08.md).
 
 ## 1. Avaliação corporal por foto + medidas + dobras (IA)
 
@@ -339,6 +345,30 @@ Dias sem dados não são tratados como zero.
 
 ---
 
+## 9. Códigos promocionais (`/codigo` — planejado 08/2026)
+
+> **Status: em planejamento** — Fase B do
+> [`docs/operacional/PLANO_ACAO_BOT_2026-08.md`](docs/operacional/PLANO_ACAO_BOT_2026-08.md).
+> Substitui o antigo sistema de convites (modelo aluno × professor encerrado).
+
+O aluno digita um código e recebe um benefício no checkout:
+
+| Tipo | Exemplo |
+|---|---|
+| `discount_percent` | `EURO2026` → 15% na assinatura |
+| `discount_fixed_cents` | `BLACK` → R$ 20 de desconto |
+| `trial_days` | `7DIAS` → 7 dias grátis |
+| `bonus_months` | `ANO12X2` → período de 14 meses pelo preço de 12 |
+| `free_period_days` | uso gratuito por período (influencers) |
+| `rev_share_percent` | comissão por uso pago (micro-influencers) |
+
+Fundamento: `billing_promo_codes` + RPC `billing_redeem_promo_code`
+(idempotente, com lock de linha — mesmo contrato de `billing_redeem_coupon`),
+Stripe Promo no `createCheckoutSession` do aluno, e cálculo de comissão
+mensal sobre `invoice.paid` (`recordInvoice`).
+
+---
+
 # Parte B — Fundação arquitetural
 
 > São 8 frentes de base que sustentam as funcionalidades. Levantado a partir da
@@ -555,7 +585,7 @@ chamam messaging.
 | 4 | PDF de treino | M | ⏳ backlog |
 | 5 | Avaliação corporal (foto + medidas) | M/G | ✅ entregue (`/avaliacao`) |
 | 6 | Coach IA com contexto | M | ✅ entregue (`/ajustar`) |
-| 7 | Relatório semanal + hábitos | M | 🔶 hábitos entregues; semanal em backlog |
+| 7 | Relatório semanal + hábitos | M | 🔶 hábitos entregues; **resumo semanal em produção** (`/resumosemanal`, `weekly-summary.ts` + scheduler); relatório mensal entregue como `/relatorio` |
 | 8 | Relatório mensal PDF | G | ✅ entregue (`/relatorio`) |
 | 9 | Gamificação | M | ⏳ backlog |
 | 10 | Plano adaptativo | G | ⏳ backlog |

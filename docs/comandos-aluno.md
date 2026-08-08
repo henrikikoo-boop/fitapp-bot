@@ -49,7 +49,8 @@ treino, progresso, coach, perfil, ajuda.
 | `/perfil` | Dados cadastrais e o que falta preencher. |
 | `/planos` | Planos disponíveis e assinatura (aluno sem professor). |
 | `/assinatura` | Faturas, cartão e cancelamento. |
-| `/convite CODIGO` | Entra com o código de convite do seu professor (ex.: `/convite ABC123`). |
+| `/convite CODIGO` | ⛔ **Removido** (08/2026): o vínculo aluno × professor foi encerrado. |
+| `/codigo` *(em breve)* | Aplica um código promocional na assinatura: desconto, trial, promoção ou benefício de influenciador (ex.: `/codigo ABC123`). Plano: `docs/operacional/PLANO_ACAO_BOT_2026-08.md` (Fase B). |
 | `/ajuda` (ou `/help`) | Lista de comandos. |
 | `/cancelar` | Sai de qualquer fluxo em andamento. |
 | `/apagar` | Exclui todos os seus dados (com confirmação). |
@@ -70,7 +71,6 @@ São **dois modos do mesmo fluxo** (`/coach`), não dois produtos diferentes:
 - **Água**: você pode somar várias vezes no dia; use **Pronto** quando terminar.
 - **Escrever livremente** durante um fluxo (ex.: anamnese) continua o
   questionário; use `/cancelar` se quiser interromper.
-- **Assinatura**: quem já é acompanhado por um professor não precisa assinar —
-  o plano é do professor.
+- **Assinatura**: quem está no plano Assistente com IA usa IA; sem assinatura ativa, o acesso a IA bloqueia no perfil.
 - **Seus dados** são privados e usados só para seu acompanhamento; você pode
   pedir exclusão a qualquer momento com `/apagar`.

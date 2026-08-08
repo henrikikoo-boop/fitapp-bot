@@ -30,7 +30,8 @@ menos de 3 segundos de leitura.
   `packages/mobile-core/src/api/hooks.ts`).
 - Sem `SafeAreaView`/`useSafeAreaInsets` nas telas, apesar da dependência já
   instalada — risco de colisão com notch/status bar.
-- `invite/[code].tsx` é um placeholder reconhecido no próprio código.
+- `invite/[code].tsx` é um placeholder reconhecido no próprio código
+  (⛔ descontinuado — fim do modelo aluno × professor, 07/2026).
 - Sem testes de UI.
 
 ## 2. Decisões de arquitetura
@@ -59,6 +60,8 @@ menos de 3 segundos de leitura.
   estrutura de navegação ao que a estrutura de arquivos já indicava.
   `students/[id]`, `conversation/[id]` e `invite/[code]` continuam como
   telas empurradas (`push`) por cima da tab ativa, não abas próprias.
+  (⛔ `invite/[code]` ficou sem função — fim do modelo, 07/2026 — e deve
+  sair do tab quando o redesign for tocado.)
 - Badge de contagem (Inbox, Revisão) usa `color.status.critical`/`warning`
   conforme a urgência, não sempre vermelho.
 - Ícones Lucide (`house`, `users`, `message-circle`, `circle-check-big`,
@@ -168,7 +171,7 @@ ganham:
 | C | Tab bar (`app/(app)/_layout.tsx` vira `Tabs`) + `SafeAreaView`/insets em todas as telas | Navegação por abas funciona, sem regressão das rotas `push` (`students/[id]`, `conversation/[id]`) | Reverter `_layout.tsx` para `Stack` |
 | D | Migração tela a tela para os componentes novos, na ordem Hoje → Alunos → Inbox → Revisão → Mais | Zero cor hex hardcoded fora de `theme.ts`, zero `<Text>` solto como estado de loading/erro | Cada tela revertível independentemente |
 | E | `review.tsx` migrado para React Query + swipe gesture + haptics | Paridade funcional, sem regressão de aprovar/rejeitar | Manter `useState` atual até E validado |
-| F | `invite/[code].tsx` conectado ao fluxo real de identidade (hoje placeholder) | Convite lido/aceito ponta a ponta | Escopo de produto, não bloqueia o resto do redesign |
+| F | ~~`invite/[code].tsx` conectado ao fluxo real de identidade~~ → **Cancelado 07/2026** (fim do modelo aluno × professor); tela pode ser excluída no redesign | — | Sem risco: placeholder sem uso |
 
 Critério de conclusão: `npm run typecheck` e `expo export` (Android/iOS) sem
 erro a cada fase, paridade de acessibilidade (`accessibilityRole`/`Label`)

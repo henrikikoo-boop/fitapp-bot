@@ -31,11 +31,16 @@ assinatura pelo `/planos` · lembretes no fuso certo · exclusão dos próprios 
 
 **Para o coach, no painel**
 Lista de alunos e quem está sumido · ficha completa com gráfico de peso e
-alertas clínicos · criação e publicação de dietas e treinos · convites por
-código · fila de revisão dos rascunhos de IA · área financeira
+alertas clínicos · criação e publicação de dietas e treinos · fila de
+revisão dos rascunhos de IA · área financeira
+
+> ⛔ **Fim do modelo aluno × professor (08/2026)**: os convites por código
+> foram descontinuados. Novos vínculos não são criados; cadastros existentes
+> seguem somente leitura. Em seu lugar, o bot ganha `/codigo` (códigos
+> promocionais/trial/influencers) — ver `docs/operacional/PLANO_ACAO_BOT_2026-08.md`.
 
 **Para o coach, no chat**
-`/alunos` mostra quem sumiu · `/pendentes` lista rascunhos de IA a revisar
+⚠️ descontinuado (08/2026) — vínculo aluno × professor encerrado
 
 **Com IA (opcional)**
 Sugestão de dieta e treino a partir da anamnese · resumo de progresso em
@@ -52,12 +57,12 @@ linguagem natural — sempre com guardrails, disclaimer e validação profission
 | **Com professor** | vinculado a um coach | consulta prescrições e faz check-in — **não cria nem edita** |
 
 A separação é imposta pelo banco de dados, não só pela interface: a restrição
-`students_profile_coach_consistency` impede que um aluno de professor exista sem
-professor, ou que um aluno avulso tenha um.
+`students_profile_coach_consistency` impede que um aluno de professor exista
+sem professor, ou que um aluno avulso tenha um.
 
-O vínculo acontece por código de convite gerado no painel: o aluno manda
-`/convite CODIGO` no bot e passa a ser "com professor". Quem chega sem código
-vira avulso.
+> **⚠️ Desde 08/2026** o modelo "com professor" foi descontinuado: o
+> `/convite` e o vínculo aluno × coach não recebem mais funcionalidades nem
+> novos cadastros (ver plano em `docs/operacional/PLANO_ACAO_BOT_2026-08.md`).
 
 ---
 

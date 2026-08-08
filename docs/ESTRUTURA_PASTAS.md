@@ -61,19 +61,19 @@ fitapp/                          ← raiz do monorepo
 | [`messaging/`](../apps/server/src/messaging/) | Adapters Telegram e WhatsApp (normalização) |
 | [`notifications/`](../apps/server/src/notifications/) | Push e política de notificação |
 | [`observability/`](../apps/server/src/observability/) | Métricas |
-| [`repos/`](../apps/server/src/repos/) | Persistência por entidade (alunos, planos, mídia, conversas, invites, audit) |
+| [`repos/`](../apps/server/src/repos/) | Persistência por entidade (alunos, planos, mídia, conversas, audit) · `invites.ts` ⛔descontinuado |
 | [`whisper/`](../apps/server/src/whisper/) | Transcrição de áudio (OpenRouter `openai/whisper-1`), sem infra local |
 | `config.ts` / `server.ts` / `index.ts` / `vault.ts` | Configuração, HTTP + bootstrap e segredos (Supabase Vault, atualmente desligado) |
 
 Arquivos-chave do backend (não-exaustivo):
 
 - `ai/`: `client.ts`, `generate.ts`, `schemas.ts`, `access.ts`, `assessment.ts`, `meal.ts`, `opinion.ts`, `adaptation.ts`, `eval-dataset.ts`, `prompts.ts`
-- `api/`: `routes.ts`, `v1.ts`, `student.ts`, `auth.ts`, `health.ts`, `metrics.ts`, `routes/` (agenda, billing, coach-mobile, finance, invites, plans, profile, reports, shared, students)
+- `api/`: `routes.ts`, `v1.ts`, `student.ts`, `auth.ts`, `health.ts`, `metrics.ts`, `routes/` (agenda, billing, coach-mobile, finance, plans, profile, reports, shared, students)
 - `billing/`: `catalog.ts`, `plans.ts`, `entitlements.ts`, `commercial.ts`, `ai-gate.ts`, `metering.ts`, `ai-gate.ts`, `stripe.ts`, `coupons.ts`
 - `domain/`: `guardrails.ts`, `nutrition.ts`, `body-composition.ts`, `skinfolds.ts`, `progress.ts`, `format.ts`, `pdf-report.ts`, `png.ts`
 - `flows/`: `router.ts`, `anamnesis.ts`
 - `messaging/`: `telegram.ts`, `whatsapp.ts`, `types.ts`
-- `repos/`: `students.ts`, `plans.ts`, `conversation.ts`, `invites.ts`, `media.ts`, `tracking.ts`, `ai-audit.ts`, `phase4.ts`, `student-mvp.ts`
+- `repos/`: `students.ts`, `plans.ts`, `conversation.ts`, `media.ts`, `tracking.ts`, `ai-audit.ts`, `phase4.ts`, `student-mvp.ts` (⛔ `invites.ts` descontinuado)
 
 ## Detalhe dos apps móveis
 
@@ -81,9 +81,9 @@ Cada app (Expo/React Native) tem `app/` (rotas) e `src/` (config). O código
 compartilhado entre os dois fica em `packages/mobile-core`:
 
 - `apps/mobile-student/app/` — `(app)`: index, onboarding, workout, nutrition,
-  progress, privacy; `(auth)`; `invite/[code]`.
+  progress, privacy; `(auth)`. (⛔ `invite/[code]` descontinuado — 07/2026)
 - `apps/mobile-coach/app/` — `(app)`: index, students, inbox, conversation,
-  review, more; `(auth)`; `invite`.
+  review, more; `(auth)`. (⛔ `invite` descontinuado — 07/2026)
 - `packages/mobile-core/src/` — `auth/` (sessão + SecureStore), `api/`
   (client + hooks), `offline/outbox.ts`, `query/provider.tsx`,
   `deep-links.ts`, `components.tsx`, `theme.ts`, `config.ts`.
@@ -112,6 +112,13 @@ compartilhado entre os dois fica em `packages/mobile-core`:
   `comandos-*.md`, `ui-refactor-*.md`, `refactor.md`, `BRANDING.md`,
   `ESTRUTURA_*` e este documento).
 - `operacional/` — planos e status atuais (`PLANO_ACAO.md`, `PLANO_SPRINTS.md`).
+  - `PLANO_ACAO_BOT_2026-08.md` — índice geral do plano do bot 2026-08.
+  - `PLANO_ACAO_BOT_2026-08/` — conteúdo segmentado do plano:
+    `fases/` (uma por fase), `apendices/` (A–D), `design-system-mini-app.md`
+    (Apêndice E) e `wireframes/` (index + `mini-app/`, `indicador.md`, `admin/`).
+  - `EXECUCAO_BOT_2026-08.md` — mestre de execução (ondas, matriz de
+    subagentes e portões).
+  - `EXECUCAO_BOT_2026-08/` — etapas por área e subagentes (`AREA-0` … `AREA-5`).
 - `archive/` — histórico e evidências de entrega (não apagar).
 
 ## Scripts de operação — `scripts/`

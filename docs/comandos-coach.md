@@ -1,5 +1,12 @@
 # Comandos do bot — Coach / Profissional
 
+> ⛔ **Descontinuado em 08/2026** — fim do modelo aluno × professor. O
+> `/vincular`, `/convite`, `/alunos` e `/pendentes` não recebem mais
+> funcionalidades; cadastros existentes seguem apenas em modo leitura.
+> Documento mantido como registro histórico. Ver o novo roteiro de
+> crescimento em `docs/operacional/PLANO_ACAO_BOT_2026-08.md` (foco em
+> aluno avulso + `/codigo`).
+
 Mesmo número/bot dos alunos: o roteador identifica o perfil pelo vínculo do
 chat. Válido em **Telegram** e **WhatsApp** (no WhatsApp a resposta vem como
 lista numerada — digite o número correspondente).

@@ -32,7 +32,7 @@ distribuído sem uma decisão específica de migração de aplicativo nas lojas.
 
 ## Regras de uso
 
-- Usar **Ascenda** em títulos, login, onboarding, convites e telas do aluno.
+- Usar **Ascenda** em títulos, login, onboarding e telas do aluno.
 - Usar **Ascenda Coach** em títulos, login, onboarding e telas do profissional.
 - Usar **Ascenda** no painel web, com o subtítulo **Painel do Coach** quando
   necessário para diferenciar o produto.

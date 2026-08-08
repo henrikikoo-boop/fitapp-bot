@@ -13,8 +13,10 @@ registro ser salvo?".
 - Mesma stack base do Coach: Expo ~54, Expo Router ~6, RN 0.81.5, React 19.1.
   Zero lib de UI, zero lib de gráfico.
 - 11 rotas: onboarding, Hoje, Treino, Nutrição, Evolução (`progress.tsx`),
-  Privacidade, mais login/convite. Cobre exatamente o escopo do MVP descrito
+  Privacidade. Cobre exatamente o escopo do MVP descrito
   em [`docs/archive/mobile-mvp.md`](archive/mobile-mvp.md).
+  (⛔ "login/convite" foi descontinuado — fim do modelo aluno × professor,
+  07/2026.)
 - **Sem tab bar** — navegação entre Hoje/Nutrição/Evolução/Privacidade é só
   por botões dentro de um card na Home.
 - **Tendência de peso hoje é texto ASCII** (`'▰'.repeat(...)`) em
@@ -211,7 +213,7 @@ Compartilhados com o Coach (`ui-refactor-coach.md` §5) — adiciona a este app:
 |---|---|---|---|
 | A | `mobileTheme` expandido via `packages/ui-tokens` (compartilhado com Coach) | Nenhuma tela muda ainda | Reverter import |
 | B | Componentes novos da §5 (parte compartilhada já feita na Fase B de `ui-refactor-coach.md`) | Componentes renderizam com dado mockado | Apagar, nada depende ainda |
-| C | Tab bar de 4 itens + `Stepper` no onboarding | Navegação por abas funciona sem regressão dos fluxos `push` (`workout`, `invite/[code]`) | Reverter `_layout.tsx` para `Stack` |
+| C | Tab bar de 4 itens + `Stepper` no onboarding | Navegação por abas funciona sem regressão dos fluxos `push` (`workout`) | Reverter `_layout.tsx` para `Stack` |
 | D | Quebra dos arquivos densos (`index.tsx`, `nutrition.tsx`, `progress.tsx`) em componentes de seção, mantendo a lógica de outbox/hooks intacta | Mesmo comportamento funcional, arquivos menores e testáveis | Reversível arquivo a arquivo |
 | E | Migração visual tela a tela: Hoje → Treino → Nutrição → Evolução → Privacidade | Zero cor hex hardcoded fora de `theme.ts`, zero ASCII de gráfico | Cada tela revertível independentemente |
 | F | `StreakHeatmap`/`LineChart` na Evolução substituindo o ASCII | Paridade de dado (mesmo `useStudentTrackingQuery`), ganho visual | Manter ASCII até F validado |

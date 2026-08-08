@@ -1158,6 +1158,21 @@ plano) de Propor ajuste (gera proposta).
 
 ---
 
+## Ajustes futuros (07/08/2026) — pendências desta série encaminhadas a outro plano
+
+Pendências da Etapa 1 saindo deste doc para o **`docs/operacional/PLANO_ACAO_BOT_2026-08.md`**:
+
+1. **Editar o status → resultado final** (`editMessageText` na mesma mensagem,
+   em vez de mandar mensagem nova) — ainda **pendente** na Etapa 1.
+2. **Streaming do Coach IA / macro advisor** — primeira resposta visível < 3s e
+   edição incremental do texto (nova Fase 4).
+3. **Escore da leitura de estado por mensagem** (`getState` + `getLastMenuMessageId`
+   numa query só) e demais itens de velocidade — Fase 8 (Apêndice A).
+4. `/codigo`, PDFs de treino/dieta, feedback pós-envio, anamnese "agora não",
+   inline queries — fases B/C/5/6/7 do mesmo plano.
+
+---
+
 ## O que este documento não cobre (fora de escopo, registrado para não esquecer)
 
 - Sugestão automática de progressão de carga (Etapa 7 só guarda histórico, não

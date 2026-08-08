@@ -103,9 +103,12 @@ coach, sincronização do app do coach, conta conectada Stripe, vínculo
 coach-aluno). Sem dado real em produção, remover é mais barato do que
 manter — se o modelo B2B2C voltar a fazer sentido no futuro, reconstruir
 sobre o novo domínio (`ActiveStrategy`, eventos) é mais simples do que
-carregar 10 tabelas mortas por meses. `invite_codes` fica **sob revisão**
-no mesmo sprint: hoje serve só a convite de coach (`coach_link`); se o
-produto não tiver nenhum tipo de convite entre usuários, remove junto.
+carregar 10 tabelas mortas por meses. ~~`invite_codes` fica **sob revisão**~~ →
+**Revisão concluída 07/2026**: o produto removeu os convites (fim do modelo
+aluno × professor — ver `docs/operacional/PLANO_ACAO_BOT_2026-08.md`). Decisão:
+manter `invite_codes` **congelada** no banco (sem DROP nesta fase, migrações
+intactas) e seguir com as remoções acima; a exclusão física da tabela fica
+para uma limpeza futura agendada, com backup + double confirm.
 
 ### 2.2 Colunas `coach_id` a remover (tabelas que sobrevivem)
 

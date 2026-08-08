@@ -65,12 +65,12 @@ assinatura dos webhooks.
 | Consulta de dieta e treino pelo chat | ✅ |
 | Resumo de progresso com sequência de dias e variação de peso | ✅ |
 | Perfis separados: aluno avulso × aluno com professor | ✅ |
-| Convite por código: aluno entra na carteira de um coach | ✅ |
-| Coach usa o bot: ver quem sumiu e o que falta revisar | ✅ |
+| Convite por código: aluno entra na carteira de um coach | ⛔ descontinuado (08/2026) — fim do modelo aluno × professor |
+| Coach usa o bot: ver quem sumiu e o que falta revisar | ⛔ descontinuado (08/2026) — mesmo modelo |
 | Lembretes automáticos de check-in, no fuso de cada aluno | ✅ |
 | Exclusão de dados a pedido do aluno (LGPD), incluindo as fotos | ✅ |
 
-**A regra central, implementada e testada:** o aluno com professor **consulta**
+**A regra central que valia, implementada e testada:** o aluno com professor **consulta**
 prescrições e faz check-in — nunca cria nem edita. Quem prescreve é o
 profissional.
 
@@ -229,12 +229,17 @@ O sistema está **no ar** em `app.rafiqueai.com.br`: Telegram, WhatsApp
 [`docs/operacional/PLANO_ACAO.md`](docs/operacional/PLANO_ACAO.md):
 
 1. **Unificar o catálogo de planos** entre o bot (`products`) e o painel
-   (`billing_plans`) — Fase 2.8.
+   (`billing_plans`) — Fase 2.8 (agora também Fase 9 do
+   [`docs/operacional/PLANO_ACAO_BOT_2026-08.md`](docs/operacional/PLANO_ACAO_BOT_2026-08.md)).
 2. **Rotacionar credenciais** trocadas em texto aberto (token do Telegram,
    chaves Stripe/OpenRouter, service role) — Fase 6.
 3. **Testes com número real de WhatsApp** (Meta) quando aprovado.
 4. **Publicação dos apps móveis** nas lojas (EAS) — planejado, não bloqueia o
    uso pelos bots/painel.
+5. **Próximas features do bot** (a partir de 08/2026): `/codigo` (promoções,
+   trial, influencers), streaming do Coach IA, PDFs de dieta/treino,
+   feedback pós-envio, anamnese com "agora não" e inline queries — ver
+   `PLANO_ACAO_BOT_2026-08.md`.
 
 O `setup.mjs` e o `doctor.mjs` continuam sendo os atalhos para configurar e
 diagnosticar qualquer integração.

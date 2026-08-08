@@ -140,20 +140,10 @@ completa está em [`comandos-aluno.md`](comandos-aluno.md) e no `/ajuda` do bot.
 
 ### Vincular coaches e alunos
 
-O sistema tem três perfis, e dois deles dependem de um código de convite gerado
-no painel (**Alunos → Convites**):
-
-| Quem | Comando no bot | O que acontece |
-|---|---|---|
-| Coach | `/vincular CODIGO` | conecta o chat do profissional ao perfil dele |
-| Aluno | `/convite CODIGO` | entra na carteira do coach e vira perfil "com professor" |
-
-Códigos valem 7 dias e são de uso único. Um convite de aluno só é gerado se
-houver vaga no plano do coach — o limite é conferido na geração, não no resgate,
-para o aluno não levar erro no chat.
-
-Aluno que chega sem código vira **avulso** (perfil básico) e pode assinar pelo
-`/planos`.
+> ⛔ **Descontinuado em 08/2026** — fim do modelo aluno × professor. O
+> `/convite` e o `/vincular` não recebem mais funcionalidades. Cadastros
+> existentes ficam de leitura; planos, pagamentos e IA do aluno avulso usam
+> o `/codigo` (novo, em `docs/operacional/PLANO_ACAO_BOT_2026-08.md`).
 
 ### OpenRouter (IA)
 
@@ -315,7 +305,7 @@ O que é verificado, e por que cada item importa:
 | Um só plano ativo por tipo | aluno com duas dietas ativas ao mesmo tempo |
 | Plano de IA ativo exige auditoria | prescrição automática sem rastro de origem |
 | Um check-in por dia | série de aderência corrompida |
-| Código de convite é único e de uso único | dois alunos usando o mesmo convite |
+| Código de convite é único e de uso único | ⛔ legado — sistema de convites descontinuado (08/2026) |
 | **Coach só enxerga os próprios alunos** | vazamento de dados de saúde entre carteiras |
 | **Coach não consegue roubar aluno alheio** | sequestro de carteira por requisição forjada |
 | Tabelas internas do bot inacessíveis | histórico de conversa exposto no painel |
@@ -342,9 +332,8 @@ Checklist antes de liberar para alunos reais:
 - [ ] `/checkin` completo grava e mostra a sequência
 - [ ] Login no painel funciona e lista o aluno de teste
 - [ ] Publicar uma dieta pelo painel → chega no chat na hora
-- [ ] `/vincular CODIGO` conecta o chat do coach; `/alunos` responde no bot
-- [ ] `/convite CODIGO` vincula um aluno e muda o perfil para "com professor"
-- [ ] Um aluno com professor **não** recebe oferta de gerar plano por IA
+- [ ] ⛔ `/convite` e `/vincular` — removidos (modelo aluno×professor encerrado, 08/2026)
+- [ ] Um aluno com professor **não** recebe oferta de gerar plano por IA (verifica cadastro legado)
 - [ ] A IA recusa gerar para um perfil com condição de saúde declarada
 - [ ] `/planos` lista os produtos e abre o checkout do Stripe
 - [ ] Um pagamento de teste no Stripe libera o perfil com IA

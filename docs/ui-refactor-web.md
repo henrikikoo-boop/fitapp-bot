@@ -107,9 +107,12 @@ Prioridade #1 do redesign.
 
 ### 4.2 `/alunos` — Lista
 
+> ⛔ O botão "[+ Gerar convite]" desta tela foi removido (fim do modelo
+> aluno × professor, 07/2026 — ver `docs/operacional/PLANO_ACAO_BOT_2026-08.md`).
+
 ```
 ┌────────────────────────────────────────────────────────────────┐
-│ Alunos                                    [+ Gerar convite]     │
+│ Alunos                                                          │
 │ ┌ busca ──────────┐ [Perfil ▾] [Status ▾] [Sem check-in ▾]      │
 ├────────────────────────────────────────────────────────────────┤
 │ ● João Silva      com professor   🔴 Crítico    8d    →        │
