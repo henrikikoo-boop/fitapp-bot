@@ -5,7 +5,6 @@ export interface MobileRuntimeConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;
   role: MobileAppRole;
-  allowedInviteHosts: readonly string[];
 }
 
 function required(name: string, value: string | undefined): string {
@@ -18,7 +17,6 @@ export function createMobileRuntimeConfig(input: {
   supabaseUrl?: string;
   supabaseAnonKey?: string;
   role: MobileAppRole;
-  allowedInviteHosts?: readonly string[];
 }): MobileRuntimeConfig {
   const apiBaseUrl = required('EXPO_PUBLIC_API_URL', input.apiBaseUrl);
   const supabaseUrl = required('EXPO_PUBLIC_SUPABASE_URL', input.supabaseUrl);
@@ -30,6 +28,5 @@ export function createMobileRuntimeConfig(input: {
     supabaseUrl,
     supabaseAnonKey,
     role: input.role,
-    allowedInviteHosts: input.allowedInviteHosts ?? [],
   };
 }

@@ -9,15 +9,6 @@ export function useEntitlementQuery(api: ApiClient, enabled = true) {
   return useQuery({ queryKey: ['entitlement'], queryFn: () => api.getEntitlement(), enabled, staleTime: 60_000 });
 }
 
-export function useInvitePreviewQuery(api: ApiClient, code: string | null) {
-  return useQuery({
-    queryKey: ['invite-preview', code],
-    queryFn: () => api.previewInvite(code!),
-    enabled: Boolean(code),
-    retry: false,
-  });
-}
-
 export function useStudentMeQuery(api: ApiClient, enabled = true) {
   return useQuery({ queryKey: ['student-me'], queryFn: () => api.getStudentMe(), enabled, staleTime: 30_000 });
 }

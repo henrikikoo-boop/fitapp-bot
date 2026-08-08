@@ -9,7 +9,6 @@ export const config = createMobileRuntimeConfig({
   apiBaseUrl: process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000',
   supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL ?? 'https://example.supabase.co',
   supabaseAnonKey: process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? 'mobile-build-placeholder',
-  allowedInviteHosts: [],
 });
 
 export const supabase = createMobileSupabaseClient(config);

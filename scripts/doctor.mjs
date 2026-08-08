@@ -97,13 +97,6 @@ if (process.env.DATABASE_URL) {
       `${prods[0].n} com preço configurado na Stripe`,
       prods[0].n === 0 ? 'rode: node scripts/setup.mjs' : undefined);
 
-    const { rows: coaches } = await client.query(
-      'select count(*)::int n from coaches where auth_user_id is not null',
-    );
-    check('Coaches', coaches[0].n > 0 ? 'ok' : 'warn',
-      `${coaches[0].n} com login vinculado`,
-      coaches[0].n === 0 ? 'rode: node scripts/create-coach.mjs "Nome" email@dominio.com' : undefined);
-
     await client.end();
   } catch (err) {
     check('Banco', 'fail', err.message, 'confira DATABASE_URL');

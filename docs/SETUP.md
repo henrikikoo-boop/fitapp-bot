@@ -88,19 +88,9 @@ registrado sozinho na partida.
 3. **Authentication → Providers** → deixe **Email** habilitado.
 4. Rode `npm run db:seed`.
 
-Criar o primeiro coach — um comando, que já cria o login e faz o vínculo:
-
-```bash
-node scripts/create-coach.mjs "Ana Souza" ana@clinica.com "Nutricionista" "CRN-3 12345"
-```
-
-O script imprime uma senha temporária. Entregue por canal seguro e peça a troca
-no primeiro acesso.
-
-> **Por que um script e não SQL na mão:** o campo `auth_user_id` é o que liga o
-> login ao perfil de coach. Esquecer esse vínculo faz o painel responder
-> "usuário sem perfil de coach" sem explicar o motivo — era o erro mais fácil
-> de cometer em toda a instalação.
+> ⛔ **08/2026 — modelo aluno×professor encerrado:** não existe mais o comando
+> de criar coach por script (`scripts/create-coach.mjs` foi descontinuado com a
+> Área 0). O admin web será recriado na [Área 4](operacional/EXECUCAO_BOT_2026-08/AREA-4-admin-web.md).
 
 ### Telegram
 
