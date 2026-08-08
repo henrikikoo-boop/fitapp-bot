@@ -74,6 +74,14 @@ transformar SQLite em uma segunda fonte de verdade.
 - Android e iOS usam a mesma base de código, com módulos nativos apenas quando
   necessários.
 - Migrações em [`db/migrations/`](../db/migrations/) não devem ser editadas.
+- **Migrações `0026`–`0028` são `PINNED` (nunca aplicadas em produção).**
+  Política definida em 07/08/2026 (plano do bot, decisão 1): o modelo
+  "aluno × professor" foi descontinuado no código, mas a base mantém as
+  tabelas legadas (`coaches`, `invite_codes`, `agenda_*`, `sync_*`,
+  `billing_connected_accounts`) **somente para leitura/reporting — sem
+  migração destrutiva**. O guardião é `scripts/db-push.mjs` (conjunto
+  `PINNED`). Antes de reverter essa política: confirmar com o dono do
+  produto e atualizar este documento.
 - Dados de saúde, tokens e segredos não podem aparecer em logs.
 - O app deve continuar funcional online mesmo se o modo offline for
   temporariamente desativado.

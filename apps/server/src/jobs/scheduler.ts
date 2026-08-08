@@ -4,7 +4,6 @@ import { logger } from '../lib/logger.js';
 import { telegramAdapter } from '../messaging/telegram.js';
 import { whatsappAdapter } from '../messaging/whatsapp.js';
 import { todayInTimezone } from '../repos/tracking.js';
-import { expireTrials } from '../billing/commercial.js';
 import { metrics } from '../observability/metrics.js';
 import { buildReminderMessage, shouldRemindToday } from '../domain/reminders.js';
 import { computeCurrentWeekSummary, formatWeeklySummary } from '../flows/weekly-summary.js';
@@ -26,7 +25,6 @@ const BATCH_SIZE = 500;
 const LOCK_TIMEOUT_MS = 5 * 60_000;
 
 let timer: NodeJS.Timeout | null = null;
-let lastTrialSweep = 0;
 
 export function startScheduler(): void {
   if (timer) return;
@@ -255,16 +253,6 @@ function timezoneOffsetMs(timezone: string, at: Date): number {
 
 async function tick(): Promise<void> {
   try {
-    if (Date.now() - lastTrialSweep >= 15 * 60_000) {
-      lastTrialSweep = Date.now();
-      try {
-        await expireTrials();
-      } catch (err) {
-        // Compatibilidade durante rollout: a migração comercial pode chegar
-        // depois do binário sem bloquear os lembretes legados.
-        logger.warn({ err }, 'varredura de trials indisponível');
-      }
-    }
     const staleBefore = new Date(Date.now() - LOCK_TIMEOUT_MS).toISOString();
 
     const due = unwrap<

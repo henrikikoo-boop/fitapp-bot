@@ -19,9 +19,8 @@ describe('composed API smoke coverage', { skip: configured ? false : 'SUPABASE_U
       assert.equal(health.statusCode, 200);
       const metrics = await app.inject({ method: 'GET', url: '/metrics' });
       assert.equal(metrics.statusCode, 200);
-      const unauthenticated = await app.inject({ method: 'GET', url: '/v1/me' });
-      assert.equal(unauthenticated.statusCode, 401);
-      assert.equal(unauthenticated.json<{ code: string }>().code, 'unauthorized');
+      const legacyV1 = await app.inject({ method: 'GET', url: '/v1/me' });
+      assert.equal(legacyV1.statusCode, 404);
     } finally {
       await app.close();
     }

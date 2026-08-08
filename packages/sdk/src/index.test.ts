@@ -113,17 +113,10 @@ test('typed check-in mutation carries operation metadata and is retry-safe', asy
   assert.equal(result.idempotency.operationId, 'operation-123');
 });
 
-test('mobile SDK exposes entitlement and public invite preview contracts', async () => {
+test('mobile SDK exposes the entitlement contract', async () => {
   const client = new ApiClient({
     baseUrl: 'https://api.example.test/v1',
-    fetch: async (input) => {
-      const url = String(input);
-      if (url.endsWith('/entitlement')) {
-        return new Response(JSON.stringify({ entitlement: null }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ invite: { kind: 'student_invite', expires_at: '2026-08-10T00:00:00.000Z' } }), { status: 200 });
-    },
+    fetch: async () => new Response(JSON.stringify({ entitlement: null }), { status: 200 }),
   });
   assert.equal((await client.getEntitlement()).entitlement, null);
-  assert.equal((await client.previewInvite('ABCD2345')).invite.kind, 'student_invite');
 });

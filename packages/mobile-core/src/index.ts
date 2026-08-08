@@ -7,7 +7,6 @@ export * from './auth/secure-storage';
 export * from './api/client';
 export * from './api/hooks';
 export * from './query/provider';
-export * from './deep-links';
 export * from './theme';
 export * from './components';
 export * from './offline/outbox';

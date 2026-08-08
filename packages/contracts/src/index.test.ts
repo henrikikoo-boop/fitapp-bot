@@ -9,7 +9,6 @@ import {
   syncPullQuerySchema,
   syncPullResponseSchema,
   entitlementResponseSchema,
-  invitePreviewResponseSchema,
   workoutOperationRequestSchema,
   consentRequestSchema,
   nutritionActionRequestSchema,
@@ -54,7 +53,7 @@ test('sync cursor and conflict envelopes are bounded and transport-safe', () => 
   assert.equal(response.hasMore, false);
 });
 
-test('mobile access and invite envelopes do not expose provider identifiers', () => {
+test('mobile access envelopes do not expose provider identifiers', () => {
   const entitlement = entitlementResponseSchema.parse({
     entitlement: {
       id: '11111111-1111-4111-8111-111111111111',
@@ -67,7 +66,6 @@ test('mobile access and invite envelopes do not expose provider identifiers', ()
     },
   });
   assert.equal(entitlement.entitlement?.plan_code, 'professional_top');
-  assert.throws(() => invitePreviewResponseSchema.parse({ invite: { kind: 'student_invite', expires_at: 'not-a-date' } }));
 });
 
 test('student contracts require granular consent and safe workout payloads', () => {

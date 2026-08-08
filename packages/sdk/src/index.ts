@@ -11,8 +11,6 @@ import {
   syncPushRequestSchema,
   syncPushResponseSchema,
   entitlementResponseSchema,
-  invitePreviewResponseSchema,
-  inviteRedeemResponseSchema,
   studentAppResponseSchema,
   onboardingResponseSchema,
   anamnesisSaveResponseSchema,
@@ -43,8 +41,6 @@ import {
   type StudentsListResponse,
   type TrackingResponse,
   type EntitlementResponse,
-  type InvitePreviewResponse,
-  type InviteRedeemResponse,
   type StudentAppResponse,
   type OnboardingResponse,
   type AnamnesisSaveResponse,
@@ -225,22 +221,6 @@ export class ApiClient {
 
   getEntitlement(): Promise<EntitlementResponse> {
     return this.requestValidated('/entitlement', entitlementResponseSchema);
-  }
-
-  previewInvite(code: string): Promise<InvitePreviewResponse> {
-    return this.requestValidated(
-      `/invites/${encodeURIComponent(code)}`,
-      invitePreviewResponseSchema,
-    );
-  }
-
-  redeemInvite(code: string, options: { operationId?: string } = {}): Promise<InviteRedeemResponse> {
-    return this.requestValidated(
-      `/invites/${encodeURIComponent(code)}/redeem`,
-      inviteRedeemResponseSchema,
-      { method: 'POST', body: JSON.stringify({}) },
-      { idempotent: true, operationId: options.operationId },
-    );
   }
 
   getStudentMe(): Promise<StudentAppResponse> {

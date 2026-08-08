@@ -51,11 +51,33 @@ await client.query(`
 const migrationsDir = path.join(root, 'db', 'migrations');
 const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
 
+/**
+ * Migrações "pinned": NUNCA são aplicadas por este script.
+ *
+ * Política de 07/08/2026 (decisão 1 do plano do bot): as migrações
+ * 0026–0028 removem o modelo "aluno × professor" (coaches, invite_codes,
+ * agenda, sync, billing_connected_accounts). Elas permanecem no repositório
+ * como referência, mas a base de produção mantém essas tabelas (somente
+ * leitura/reporting) — sem migração destrutiva.
+ *
+ * Antes de qualquer mudança aqui: atualizar docs/refactor.md (seção de
+ * migrações) e confirmar com o dono do produto.
+ */
+const PINNED = new Set([
+  '0026_remove_professional_flow.sql',
+  '0027_drop_orphan_coach_id_columns.sql',
+  '0028_drop_redeem_student_invite.sql',
+]);
+
 const { rows: applied } = await client.query('select filename from schema_migrations');
 const done = new Set(applied.map((r) => r.filename));
 
 let count = 0;
 for (const file of files) {
+  if (PINNED.has(file)) {
+    console.log(`  - ${file} (PINNED — nunca aplica; política 07/08/2026)`);
+    continue;
+  }
   if (done.has(file)) {
     console.log(`  = ${file} (já aplicada)`);
     continue;

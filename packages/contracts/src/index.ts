@@ -274,7 +274,7 @@ export const entitlementStatusSchema = z.enum([
 ]);
 export type EntitlementStatus = z.infer<typeof entitlementStatusSchema>;
 
-export const entitlementSourceSchema = z.enum(['purchase', 'trial', 'pro_invite', 'manual']);
+export const entitlementSourceSchema = z.enum(['purchase', 'trial', 'manual']);
 export type EntitlementSource = z.infer<typeof entitlementSourceSchema>;
 
 /** Safe, read-only access projection. It never contains Stripe identifiers. */
@@ -295,22 +295,6 @@ export const entitlementResponseSchema = z.object({
 });
 
 export type EntitlementResponse = z.infer<typeof entitlementResponseSchema>;
-
-export const inviteKindSchema = z.enum(['coach_link', 'student_invite']);
-export type InviteKind = z.infer<typeof inviteKindSchema>;
-
-export const publicInviteSchema = z.object({
-  kind: inviteKindSchema,
-  expires_at: z.string().datetime({ offset: true }),
-});
-
-export type PublicInvite = z.infer<typeof publicInviteSchema>;
-
-export const invitePreviewResponseSchema = z.object({
-  invite: publicInviteSchema,
-});
-
-export type InvitePreviewResponse = z.infer<typeof invitePreviewResponseSchema>;
 
 // --- Ascenda student app -----------------------------------------------------
 
@@ -767,14 +751,6 @@ export const accountDeletionResponseSchema = z.object({
   operationId: operationIdSchema,
 });
 export type AccountDeletionResponse = z.infer<typeof accountDeletionResponseSchema>;
-
-export const inviteRedeemResponseSchema = z.object({
-  status: z.literal('accepted'),
-  operationId: operationIdSchema,
-  studentId: idSchema,
-  coachId: idSchema,
-});
-export type InviteRedeemResponse = z.infer<typeof inviteRedeemResponseSchema>;
 
 // --- Ascenda Coach Sprints 8-9 ----------------------------------------------
 

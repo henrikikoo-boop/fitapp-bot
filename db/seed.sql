@@ -14,15 +14,7 @@ values
 
   ('student_ai', 'Assistente com IA',
    'Tudo do básico, mais sugestões de dieta e treino geradas por IA a partir da anamnese.',
-   4990, 'brl', 'month', 'ai', true),
-
-  ('coach_starter', 'Coach — até 25 alunos',
-   'Painel completo, prescrições ilimitadas e relatórios de progresso.',
-   9700, 'brl', 'month', null, true),
-
-  ('coach_pro', 'Coach Pro — até 100 alunos',
-   'Para quem já tem carteira grande. Inclui resumos de progresso por IA.',
-   19700, 'brl', 'month', null, true)
+   4990, 'brl', 'month', 'ai', true)
 on conflict (code) do update
   set name = excluded.name,
       description = excluded.description,

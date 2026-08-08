@@ -13,10 +13,8 @@ import {
   type WhatsAppWebhookBody,
 } from './messaging/whatsapp.js';
 import { constructWebhookEvent, handleStripeEvent } from './billing/stripe.js';
-import { registerApiRoutes } from './api/routes.js';
 import { registerAdminRoutes } from './api/admin/routes.js';
 import { registerHealthRoute } from './api/health.js';
-import { registerV1Routes } from './api/v1.js';
 import { registerMetricsRoute } from './api/metrics.js';
 import { metrics } from './observability/metrics.js';
 import { claimWebhookDelivery } from './repos/phase4.js';
@@ -376,8 +374,6 @@ export async function buildServer(): Promise<FastifyInstance> {
     });
   }
 
-  await registerApiRoutes(app);
-  await registerV1Routes(app);
   await registerAdminRoutes(app);
 
   return app;
